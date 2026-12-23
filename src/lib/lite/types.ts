@@ -17,6 +17,8 @@ export type LiteCaseStatus = "provisional" | "confirmado" | "incidencia";
 export type LiteSlotVisualStatus = "libre" | "provisional" | "confirmado" | "incidencia" | "bloqueado" | "limitado";
 
 export type LiteFunder = "privado" | "mutua" | "aseguradora";
+export type LiteSpecialty = "general" | "oftalmologia" | "digestivo" | "traumatologia";
+export type LiteEfficiencyLevel = "recomendado" | "disponible" | "evitar" | "bloqueado";
 export type LiteAuthorization = "pendiente" | "aprobada" | "denegada";
 export type LitePreopStatus = "pendiente" | "citado" | "apto" | "no_apto";
 export type LiteCallStatus = "pendiente" | "confirmada" | "no_localizado";
@@ -68,6 +70,7 @@ export interface LiteCase {
   demoCode: string;
   initials: string;
   procedure: string;
+  specialty: LiteSpecialty;
   resourceId: LiteResourceId;
   date: string;
   shift: LiteShift;
@@ -115,7 +118,7 @@ export interface LiteAuditEvent {
   actorName: string;
   actorRole: LiteRole;
   action: LiteAuditAction;
-  entityType: "caso" | "capacidad" | "solicitud" | "propuesta_ia" | "puente_ekon" | "cierre" | "concurrencia" | "caducidad";
+  entityType: "caso" | "capacidad" | "solicitud" | "propuesta_ia" | "puente_ekon" | "cierre" | "concurrencia" | "caducidad" | "eficiencia";
   entityId: string;
   previousValue: string;
   newValue: string;
@@ -137,7 +140,8 @@ export type LiteAuditAction =
   | "aviso_caducidad"
   | "bloqueo_concurrencia"
   | "conciliacion_ekon"
-  | "cambio_postcierre";
+  | "cambio_postcierre"
+  | "override_eficiencia";
 
 export interface LiteAvailabilityRequest {
   id: string;
@@ -204,6 +208,29 @@ export interface LiteEkonOperationRecord {
   nhcAssigned: null;
 }
 
+export interface LiteEfficiencyOverride {
+  date: string;
+  resourceId: LiteResourceId;
+  shift: LiteShift;
+  level: Exclude<LiteEfficiencyLevel, "bloqueado">;
+  reason: string;
+}
+
+export interface LiteEfficiencyCandidate {
+  durationMinutes: number;
+  funder: LiteFunder;
+  specialty: LiteSpecialty;
+  surgeonId?: string;
+}
+
+export interface LiteEfficiencyResult {
+  level: LiteEfficiencyLevel;
+  label: string;
+  shortLabel: string;
+  reason: string;
+  overridden: boolean;
+}
+
 export interface LiteState {
   version: 2;
   demo: true;
@@ -221,6 +248,7 @@ export interface LiteState {
   slotHolds: LiteSlotHold[];
   ekonOperations: LiteEkonOperationRecord[];
   lastScenarioNotice: string;
+  efficiencyOverrides: LiteEfficiencyOverride[];
 }
 
 export interface LiteMinuteSummary {

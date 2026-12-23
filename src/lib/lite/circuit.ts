@@ -72,6 +72,7 @@ export function createProvisionalReservation(
     demoCode: string;
     initials: string;
     procedure: string;
+    specialty?: LiteCase["specialty"];
     resourceId: LiteResourceId;
     date: string;
     shift: LiteShift;
@@ -127,6 +128,7 @@ export function createProvisionalReservation(
     demoCode,
     initials,
     procedure: input.procedure.trim(),
+    specialty: input.specialty ?? "general",
     resourceId: input.resourceId,
     date: input.date,
     shift: input.shift,

@@ -16,10 +16,21 @@ function isLiteState(value: unknown): value is LiteState {
   );
 }
 
+function migrateLiteState(state: LiteState): LiteState {
+  return {
+    ...state,
+    cases: state.cases.map((item) => ({
+      ...item,
+      specialty: item.specialty ?? (item.resourceId === "Q2" ? "oftalmologia" : "general"),
+    })),
+    efficiencyOverrides: Array.isArray(state.efficiencyOverrides) ? state.efficiencyOverrides : [],
+  };
+}
+
 export function loadLiteState(now = new Date()): LiteState {
   if (typeof window === "undefined") return createLiteSeed(now);
   const parsed = safeParseJSON<unknown>(window.localStorage.getItem(LITE_STORAGE_KEY), null);
-  if (isLiteState(parsed)) return parsed;
+  if (isLiteState(parsed)) return migrateLiteState(parsed);
   const seed = createLiteSeed(now);
   window.localStorage.setItem(LITE_STORAGE_KEY, JSON.stringify(seed));
   return seed;

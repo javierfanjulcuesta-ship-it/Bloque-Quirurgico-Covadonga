@@ -7,10 +7,11 @@ function surgeon(id: string) {
 }
 
 function demoCase(
-  partial: Omit<LiteCase, "phoneDemo" | "cancelled" | "censused" | "surgeonName" | "surgeonInitials" | "reservedAt" | "tableReceived" | "expiryWarned" | "requiresRevalidation" | "version"> & {
+  partial: Omit<LiteCase, "phoneDemo" | "cancelled" | "censused" | "surgeonName" | "surgeonInitials" | "reservedAt" | "tableReceived" | "expiryWarned" | "requiresRevalidation" | "version" | "specialty"> & {
     surgeonId: string;
     reservedAt?: string;
     tableReceived?: boolean;
+    specialty?: LiteCase["specialty"];
   },
   now: Date,
 ): LiteCase {
@@ -27,6 +28,7 @@ function demoCase(
     expiryWarned: false,
     requiresRevalidation: false,
     version: 1,
+    specialty: partial.specialty ?? (partial.resourceId === "Q2" ? "oftalmologia" : "general"),
   };
 }
 
@@ -317,6 +319,7 @@ export function createLiteSeed(now = new Date()): LiteState {
     slotHolds: [],
     ekonOperations: [],
     lastScenarioNotice: "",
+    efficiencyOverrides: [],
   };
 }
 

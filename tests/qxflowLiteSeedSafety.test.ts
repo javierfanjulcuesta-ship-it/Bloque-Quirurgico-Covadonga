@@ -32,4 +32,5 @@ test("lite documentation states fictitious data and EKON human validation", () =
   assert.match(docs, /miércoles 13:00/);
   assert.match(docs, /projectCalendarForRole/);
   assert.match(docs, /Cirujano \(fase futura/);
+  assert.match(docs, /Semáforo de eficiencia operativa/);
 });

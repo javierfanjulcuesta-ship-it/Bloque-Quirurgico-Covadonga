@@ -21,6 +21,7 @@ import {
   resourceLabel,
 } from "@/lib/lite/constants";
 import { projectCalendarForRole, projectedCasesInSlot } from "@/lib/lite/projection";
+import { applyEfficiencyOverride, efficiencyToneClass, evaluateSlotEfficiency } from "@/lib/lite/efficiency";
 import {
   detectOverlaps,
   effectiveCaseStatus,
@@ -61,7 +62,7 @@ import { listExpiryAlerts, releaseExpiredProvisionals, setExpiryPolicy, warnUpco
 import { applyEkonAck, reconcileUncertainAck, retryEkonOperation } from "@/lib/lite/ekonBridge";
 import { revalidateCaseAfterClose } from "@/lib/lite/circuit";
 import { runConcurrencyScenario, runOccupiedClosureScenario, runUncertainEkonScenario } from "@/lib/lite/scenarios";
-import { LITE_DEMO_BANNER, type LiteActor, type LiteCapacityReason, type LiteEkonAckStatus, type LiteFunder, type LiteResourceId, type LiteShift, type LiteSlotSelection, type LiteSlotVisualStatus, type LiteState } from "@/lib/lite/types";
+import { LITE_DEMO_BANNER, type LiteActor, type LiteCapacityReason, type LiteEkonAckStatus, type LiteEfficiencyCandidate, type LiteFunder, type LiteResourceId, type LiteShift, type LiteSlotSelection, type LiteSlotVisualStatus, type LiteSpecialty, type LiteState } from "@/lib/lite/types";
 import { InlineNotice } from "@/components/ui/InlineNotice";
 
 type LiteTab = "calendario" | "capacidad" | "circuito" | "cierre" | "auditoria" | "ekon" | "escenarios";
@@ -135,6 +136,8 @@ export function LiteApp({ liteEnabled = isLiteDemoEnabled() }: { liteEnabled?: b
   const [error, setError] = useState("");
   const [ekonPreview, setEkonPreview] = useState<{ json: string; markdown: string } | null>(null);
   const [confirmRef, setConfirmRef] = useState("EKON-DEMO-");
+  const [candidate, setCandidate] = useState<LiteEfficiencyCandidate | null>(null);
+  const [overrideReason, setOverrideReason] = useState("Criterio de gestión demo");
 
   if (isClient && state === null) {
     setState(loadLiteState());
@@ -330,6 +333,35 @@ export function LiteApp({ liteEnabled = isLiteDemoEnabled() }: { liteEnabled?: b
               </p>
             </div>
 
+            {!surgeonMode && (
+              <div className="rounded-xl border border-slate-200 bg-white p-3">
+                <p className="text-sm font-semibold text-[var(--ribera-navy)]">Caso a valorar · semáforo de eficiencia</p>
+                <p className="mt-1 text-xs text-slate-600">El color se pinta solo en la cabecera del turno. Sin caso en curso se muestra la recomendación base.</p>
+                <div className="mt-2 grid gap-2 md:grid-cols-4">
+                  <label className="text-xs text-slate-600">Duración (min)
+                    <input type="number" className="mt-1 w-full rounded border px-2 py-1.5 text-sm" value={candidate?.durationMinutes ?? ""} placeholder="Sin caso" onChange={(event) => {
+                      const durationMinutes = Number(event.target.value);
+                      setCandidate(durationMinutes > 0 ? { durationMinutes, funder: candidate?.funder ?? "mutua", specialty: candidate?.specialty ?? "general" } : null);
+                    }} />
+                  </label>
+                  <label className="text-xs text-slate-600">Financiador
+                    <select className="mt-1 w-full rounded border px-2 py-1.5 text-sm" value={candidate?.funder ?? "mutua"} onChange={(event) => setCandidate({ durationMinutes: candidate?.durationMinutes ?? 60, funder: event.target.value as LiteFunder, specialty: candidate?.specialty ?? "general" })}>
+                      {LITE_FUNDERS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+                    </select>
+                  </label>
+                  <label className="text-xs text-slate-600">Especialidad
+                    <select className="mt-1 w-full rounded border px-2 py-1.5 text-sm" value={candidate?.specialty ?? "general"} onChange={(event) => setCandidate({ durationMinutes: candidate?.durationMinutes ?? 60, funder: candidate?.funder ?? "mutua", specialty: event.target.value as LiteSpecialty })}>
+                      <option value="general">General</option>
+                      <option value="oftalmologia">Oftalmología</option>
+                      <option value="digestivo">Digestivo</option>
+                      <option value="traumatologia">Traumatología</option>
+                    </select>
+                  </label>
+                  <button type="button" className="self-end rounded border px-3 py-2 text-sm" onClick={() => setCandidate(null)}>Ver recomendación base</button>
+                </div>
+              </div>
+            )}
+
             <div className="grid gap-2 rounded-xl border border-slate-200 bg-white p-3 text-xs md:grid-cols-2">
               <div>
                 <p className="font-semibold uppercase tracking-wide text-slate-500">Estado del caso</p>
@@ -373,6 +405,15 @@ export function LiteApp({ liteEnabled = isLiteDemoEnabled() }: { liteEnabled?: b
                                 : ownStatus === "confirmado" || ownStatus === "provisional" || ownStatus === "incidencia"
                                   ? ownStatus
                                   : "provisional";
+                            const efficiency = evaluateSlotEfficiency({
+                              date,
+                              resourceId: resource.id,
+                              shift: shift.id,
+                              cases: state.cases,
+                              capacity: state.capacity,
+                              overrides: state.efficiencyOverrides,
+                              candidate: surgeonMode ? null : candidate,
+                            });
                             return (
                               <button
                                 key={shift.id}
@@ -380,6 +421,13 @@ export function LiteApp({ liteEnabled = isLiteDemoEnabled() }: { liteEnabled?: b
                                 onClick={() => setSelected({ date, resourceId: resource.id, shift: shift.id })}
                                 className={`mb-2 w-full rounded-lg border p-2 text-left ${statusClass(surgeonMode ? surgeonVisual : visual)}`}
                               >
+                                <div
+                                  className={`mb-1 flex items-center justify-between gap-2 rounded border px-1.5 py-1 ${efficiencyToneClass(efficiency.level)}`}
+                                  title={`¿Por qué este color? ${efficiency.reason}`}
+                                >
+                                  <span className="text-[10px] font-semibold uppercase tracking-wide">{efficiency.shortLabel}</span>
+                                  <span className="text-[10px]">{efficiency.label}</span>
+                                </div>
                                 <div className="flex items-center justify-between gap-2">
                                   <span className="text-xs font-semibold">{shift.label}</span>
                                   <span className="text-[11px]">{surgeonMode ? (slotCases.some((item) => item.own) || surgeonVisual === "libre" || surgeonVisual === "bloqueado" || surgeonVisual === "limitado" ? statusLabel(surgeonVisual) : "Ocupado") : statusLabel(visual)}</span>
@@ -444,6 +492,30 @@ export function LiteApp({ liteEnabled = isLiteDemoEnabled() }: { liteEnabled?: b
                     {selectedRule.mode === "closed" ? "Turno cerrado" : "Turno limitado"} · {capacityReasonLabel(selectedRule.reasonCategory)} · {selectedRule.reason}
                   </InlineNotice>
                 )}
+                {(() => {
+                  const efficiency = evaluateSlotEfficiency({
+                    date: selected.date,
+                    resourceId: selected.resourceId,
+                    shift: selected.shift,
+                    cases: state.cases,
+                    capacity: state.capacity,
+                    overrides: state.efficiencyOverrides,
+                    candidate: surgeonMode ? null : candidate,
+                  });
+                  return (
+                    <div className={`mt-3 rounded border px-3 py-2 text-sm ${efficiencyToneClass(efficiency.level)}`} title={`¿Por qué este color? ${efficiency.reason}`}>
+                      <p className="font-semibold">{efficiency.label}</p>
+                      <p className="text-xs">¿Por qué este color? {efficiency.reason}</p>
+                      {canManageCapacity(actor.role) && efficiency.level !== "bloqueado" && (
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          <input value={overrideReason} onChange={(event) => setOverrideReason(event.target.value)} className="rounded border px-2 py-1 text-xs" />
+                          <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => run(applyEfficiencyOverride(state, actor, { date: selected.date, resourceId: selected.resourceId, shift: selected.shift, level: "recomendado", reason: overrideReason }), "Override de eficiencia registrado.")}>Forzar Recomendado</button>
+                          <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => run(applyEfficiencyOverride(state, actor, { date: selected.date, resourceId: selected.resourceId, shift: selected.shift, level: "evitar", reason: overrideReason }), "Override de eficiencia registrado.")}>Forzar Evitar</button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 <div className="mt-3 space-y-2">
                   {selectedCases.length === 0 && <p className="text-sm text-slate-500">No hay casos en este hueco.</p>}

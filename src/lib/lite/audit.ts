@@ -48,6 +48,7 @@ export function formatAuditAction(action: LiteAuditAction): string {
     bloqueo_concurrencia: "Bloqueo de concurrencia",
     conciliacion_ekon: "Conciliación EKON",
     cambio_postcierre: "Cambio posterior al cierre operativo",
+    override_eficiencia: "Override de eficiencia operativa",
   };
   return labels[action];
 }
