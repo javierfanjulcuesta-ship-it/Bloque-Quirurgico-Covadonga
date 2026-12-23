@@ -7,6 +7,7 @@
  */
 
 import { useState, useEffect } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { getUsers } from "@/lib/dataHelpers";
@@ -213,6 +214,17 @@ export default function HomePage() {
           </p>
         </div>
         <div className="my-5 h-px w-full bg-slate-100" />
+        {modoDemo && (
+          <Link
+            href="/lite"
+            className="mb-4 block rounded-lg border border-[var(--ribera-navy)] bg-slate-50 px-4 py-3 text-center text-sm font-semibold text-[var(--ribera-navy)] hover:bg-slate-100"
+          >
+            Abrir QxFlow Reservas Lite
+            <span className="mt-1 block text-xs font-normal text-slate-600">
+              Vista directa para Desarrollo Informático y Gerencia · datos ficticios
+            </span>
+          </Link>
+        )}
         {modoDemo && (
           <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-[var(--ribera-red)]">Modo demo</p>
         )}

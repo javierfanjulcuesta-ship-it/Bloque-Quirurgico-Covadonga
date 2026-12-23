@@ -1,0 +1,854 @@
+"use client";
+
+import { useMemo, useState, useSyncExternalStore } from "react";
+import Link from "next/link";
+import { modoDemo } from "@/lib/config";
+import {
+  LITE_ACTORS,
+  LITE_CAPACITY_REASONS,
+  LITE_FUNDERS,
+  LITE_RESOURCES,
+  LITE_SHIFTS,
+  LITE_WEEKDAYS,
+  canManageCapacity,
+  canOperateReservations,
+  capacityReasonLabel,
+  funderLabel,
+  liteRoleLabel,
+  resourceLabel,
+} from "@/lib/lite/constants";
+import {
+  casesInSlot,
+  detectOverlaps,
+  effectiveCaseStatus,
+  findCapacityRule,
+  slotVisualStatus,
+  summarizeSlotMinutes,
+} from "@/lib/lite/calendar";
+import { applyCapacityRule, reopenCapacity } from "@/lib/lite/capacity";
+import {
+  cancelOrReleaseCase,
+  confirmCase,
+  createAvailabilityRequest,
+  createProvisionalReservation,
+  loadShadowTable,
+  markIncident,
+  rejectShadowProposal,
+  setDelegationLevel,
+  updateAuthorization,
+  updateCallStatus,
+  updatePreop,
+  validateShadowProposal,
+} from "@/lib/lite/circuit";
+import { clockFromShiftOffset, formatLiteDate, liteNextWeekStart, liteWeekDates, liteWeekStart } from "@/lib/lite/dates";
+import {
+  buildEkonHandoffDocument,
+  casesReadyForEkonDocument,
+  confirmEkonCensus,
+  isCensused,
+  markEkonDocumentSent,
+  renderEkonHandoffMarkdown,
+} from "@/lib/lite/ekonBridge";
+import { formatAuditAction } from "@/lib/lite/audit";
+import { shadowModeNotice } from "@/lib/lite/shadowAi";
+import { loadLiteState, resetLiteState, saveLiteState } from "@/lib/lite/store";
+import { buildSurgeonEmailPreviews, buildThursdayChecklist } from "@/lib/lite/thursdayClose";
+import { liteNow, madridIsoForDemo, operationalPhase, operationalPhaseLabel } from "@/lib/lite/clock";
+import { listExpiryAlerts, releaseExpiredProvisionals, setExpiryPolicy, warnUpcomingExpirations } from "@/lib/lite/expiry";
+import { applyEkonAck, reconcileUncertainAck, retryEkonOperation } from "@/lib/lite/ekonBridge";
+import { revalidateCaseAfterClose } from "@/lib/lite/circuit";
+import { runConcurrencyScenario, runOccupiedClosureScenario, runUncertainEkonScenario } from "@/lib/lite/scenarios";
+import { LITE_DEMO_BANNER, type LiteActor, type LiteCapacityReason, type LiteEkonAckStatus, type LiteFunder, type LiteResourceId, type LiteShift, type LiteSlotSelection, type LiteState } from "@/lib/lite/types";
+import { InlineNotice } from "@/components/ui/InlineNotice";
+
+type LiteTab = "calendario" | "capacidad" | "circuito" | "cierre" | "auditoria" | "ekon" | "escenarios";
+
+const TABS: Array<{ id: LiteTab; label: string }> = [
+  { id: "calendario", label: "Calendario" },
+  { id: "capacidad", label: "Capacidad" },
+  { id: "circuito", label: "Circuito" },
+  { id: "cierre", label: "Cierre jueves" },
+  { id: "auditoria", label: "Auditoría" },
+  { id: "ekon", label: "Puente EKON" },
+  { id: "escenarios", label: "Escenarios adversos" },
+];
+
+function statusLabel(status: ReturnType<typeof slotVisualStatus> | ReturnType<typeof effectiveCaseStatus>): string {
+  if (status === "libre") return "Libre";
+  if (status === "provisional") return "Reserva provisional";
+  if (status === "confirmado") return "Confirmado";
+  if (status === "incidencia") return "Incidencia bloqueante";
+  if (status === "bloqueado") return "Cerrado";
+  if (status === "limitado") return "Capacidad limitada";
+  return status;
+}
+
+function statusClass(status: string): string {
+  if (status === "libre") return "border-slate-200 bg-slate-50";
+  if (status === "provisional") return "border-amber-300 bg-amber-50";
+  if (status === "confirmado") return "border-emerald-300 bg-emerald-50";
+  if (status === "incidencia") return "border-red-400 bg-red-50";
+  if (status === "bloqueado") return "border-slate-400 bg-slate-200";
+  if (status === "limitado") return "border-orange-300 bg-orange-50";
+  return "border-slate-200 bg-white";
+}
+
+function funderClass(funder: LiteFunder): string {
+  if (funder === "privado") return "bg-violet-100 text-violet-900";
+  if (funder === "mutua") return "bg-sky-100 text-sky-900";
+  return "bg-indigo-100 text-indigo-900";
+}
+
+function downloadText(filename: string, content: string, mime: string) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function subscribeNoop() {
+  return () => undefined;
+}
+
+export function LiteApp() {
+  const isClient = useSyncExternalStore(subscribeNoop, () => true, () => false);
+  const [state, setState] = useState<LiteState | null>(null);
+  const [actor, setActor] = useState<LiteActor>(LITE_ACTORS[0]!);
+  const [tab, setTab] = useState<LiteTab>("calendario");
+  const [weekMode, setWeekMode] = useState<"current" | "next">("current");
+  const [selected, setSelected] = useState<LiteSlotSelection | null>(null);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const [ekonPreview, setEkonPreview] = useState<{ json: string; markdown: string } | null>(null);
+  const [confirmRef, setConfirmRef] = useState("EKON-DEMO-");
+
+  if (isClient && state === null) {
+    setState(loadLiteState());
+  }
+
+  const persist = (next: LiteState) => {
+    saveLiteState(next);
+    setState(next);
+  };
+
+  const weekDates = useMemo(() => {
+    const start = weekMode === "current" ? liteWeekStart(new Date()) : liteNextWeekStart(new Date());
+    return liteWeekDates(start);
+  }, [weekMode]);
+
+  if (!modoDemo) {
+    return (
+      <main className="mx-auto max-w-3xl p-6">
+        <InlineNotice variant="warning">
+          QxFlow Reservas Lite solo está disponible en demostración aislada. No utiliza la base de datos de producción.
+        </InlineNotice>
+      </main>
+    );
+  }
+
+  if (!isClient || !state) {
+    return <div className="p-6 text-sm text-slate-600">Cargando QxFlow Reservas Lite…</div>;
+  }
+
+  const overlaps = detectOverlaps(state.cases);
+  const selectedCases = selected ? casesInSlot(state.cases, selected.date, selected.resourceId, selected.shift) : [];
+  const selectedRule = selected ? findCapacityRule(state.capacity, selected.date, selected.resourceId, selected.shift) : undefined;
+  const selectedMinutes = selected
+    ? summarizeSlotMinutes(state.cases, state.capacity, selected.date, selected.resourceId, selected.shift)
+    : null;
+  const blocked = selectedRule?.mode === "closed";
+  const now = liteNow(state);
+  const phase = operationalPhase(now);
+  const expiryAlerts = listExpiryAlerts(state, now);
+
+  const run = (result: { state: LiteState; error?: string }, okMessage: string) => {
+    if (result.error) {
+      persist(result.state);
+      setError(result.error);
+      setNotice("");
+      return;
+    }
+    persist(result.state);
+    setError("");
+    setNotice(okMessage);
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50">
+      <header className="border-b border-slate-200 bg-white">
+        <div className="mx-auto flex max-w-7xl flex-col gap-3 px-4 py-4 md:flex-row md:items-center md:justify-between">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-wider text-[var(--ribera-red)]">QxFlow Reservas Lite</p>
+            <h1 className="text-2xl font-bold text-[var(--ribera-navy)]">Circuito de reservas para demostración</h1>
+            <p className="mt-1 text-sm text-slate-600">{LITE_DEMO_BANNER}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="text-sm text-slate-700">
+              Perfil demo
+              <select
+                className="ml-2 rounded border border-slate-300 bg-white px-2 py-1.5 text-sm"
+                value={actor.id}
+                onChange={(event) => setActor(LITE_ACTORS.find((item) => item.id === event.target.value) ?? LITE_ACTORS[0]!)}
+              >
+                {LITE_ACTORS.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name} · {liteRoleLabel(item.role)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900"
+              onClick={() => {
+                persist(resetLiteState());
+                setSelected(null);
+                setEkonPreview(null);
+                setNotice("Demo Lite restablecida con datos ficticios.");
+              }}
+            >
+              Restablecer Lite
+            </button>
+            <button type="button" className="rounded border px-3 py-2 text-sm" onClick={() => persist({ ...state, demoNowIso: madridIsoForDemo("miercoles", 13, 0, now) })}>
+              Simular miércoles 13:00
+            </button>
+            <button type="button" className="rounded border px-3 py-2 text-sm" onClick={() => persist({ ...state, demoNowIso: madridIsoForDemo("jueves", 9, 0, now) })}>
+              Simular jueves cierre
+            </button>
+            <Link href="/" className="rounded border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700">
+              Volver al acceso
+            </Link>
+          </div>
+        </div>
+        <nav className="mx-auto flex max-w-7xl flex-wrap gap-2 px-4 pb-3" aria-label="Secciones Lite">
+          {TABS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id)}
+              className={`rounded-lg px-3 py-2 text-sm font-semibold ${tab === item.id ? "bg-[var(--ribera-navy)] text-white" : "bg-slate-100 text-slate-700"}`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
+      </header>
+
+      <main className="mx-auto max-w-7xl space-y-4 px-4 py-4">
+        {overlaps.length > 0 && (
+          <InlineNotice variant="error">Se han detectado solapamientos en el estado demo. Restablezca Lite.</InlineNotice>
+        )}
+        <InlineNotice variant={phase === "abierto" ? "info" : "warning"}>
+          Reloj demo: {now.toLocaleString("es-ES", { timeZone: "Europe/Madrid" })} · {operationalPhaseLabel(phase)}.
+          Corte de recepción: miércoles 13:00. Cierre operativo: jueves. Una reserva provisional nunca equivale a paciente confirmado.
+        </InlineNotice>
+        {expiryAlerts.length > 0 && (
+          <InlineNotice variant="warning">
+            Caducidad provisional: {expiryAlerts.map((item) => `${item.demoCode} (${item.phase === "aviso_caducidad" ? "aviso de expiración próxima" : "caducada"})`).join(" · ")}.
+            Muestre el aviso antes de liberar.
+          </InlineNotice>
+        )}
+        {error && <InlineNotice variant="error">{error}</InlineNotice>}
+        {notice && <InlineNotice variant="success">{notice}</InlineNotice>}
+
+        {tab === "calendario" && (
+          <section className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex gap-2">
+                <button type="button" onClick={() => setWeekMode("current")} className={`rounded-lg px-3 py-2 text-sm ${weekMode === "current" ? "bg-[var(--ribera-navy)] text-white" : "bg-white border"}`}>
+                  Semana actual
+                </button>
+                <button type="button" onClick={() => setWeekMode("next")} className={`rounded-lg px-3 py-2 text-sm ${weekMode === "next" ? "bg-[var(--ribera-navy)] text-white" : "bg-white border"}`}>
+                  Semana siguiente
+                </button>
+              </div>
+              <p className="text-sm text-slate-600">Pulse un hueco para ver disponibilidad, reservar o revisar incidencias.</p>
+            </div>
+
+            <div className="grid gap-2 rounded-xl border border-slate-200 bg-white p-3 text-xs md:grid-cols-2">
+              <div>
+                <p className="font-semibold uppercase tracking-wide text-slate-500">Estado del caso</p>
+                <p className="mt-1 text-slate-700">Libre · Reserva provisional · Confirmado · Incidencia bloqueante · Cerrado/limitado</p>
+              </div>
+              <div>
+                <p className="font-semibold uppercase tracking-wide text-slate-500">Tipo de financiador</p>
+                <p className="mt-1 text-slate-700">Privado · Mutua · Aseguradora. Un privado o una mutua pendiente de autorización permanece en provisional.</p>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+              <table className="w-full min-w-[960px] border-collapse text-sm">
+                <thead>
+                  <tr className="bg-slate-50 text-left">
+                    <th className="border-b px-3 py-2">Recurso</th>
+                    {weekDates.map((date, index) => (
+                      <th key={date} className="border-b px-3 py-2">
+                        {LITE_WEEKDAYS[index]?.label}
+                        <div className="text-xs font-normal text-slate-500">{formatLiteDate(date)}</div>
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {LITE_RESOURCES.map((resource) => (
+                    <tr key={resource.id}>
+                      <td className="border-b px-3 py-2 font-semibold text-[var(--ribera-navy)]">{resource.label}</td>
+                      {weekDates.map((date) => (
+                        <td key={`${resource.id}-${date}`} className="border-b px-2 py-2 align-top">
+                          {LITE_SHIFTS.map((shift) => {
+                            const visual = slotVisualStatus(state.cases, state.capacity, date, resource.id, shift.id);
+                            const minutes = summarizeSlotMinutes(state.cases, state.capacity, date, resource.id, shift.id);
+                            const slotCases = casesInSlot(state.cases, date, resource.id, shift.id);
+                            return (
+                              <button
+                                key={shift.id}
+                                type="button"
+                                onClick={() => setSelected({ date, resourceId: resource.id, shift: shift.id })}
+                                className={`mb-2 w-full rounded-lg border p-2 text-left ${statusClass(visual)}`}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-xs font-semibold">{shift.label}</span>
+                                  <span className="text-[11px]">{statusLabel(visual)}</span>
+                                </div>
+                                <p className="mt-1 text-[11px] text-slate-600">
+                                  Libre {minutes.freeMinutes} · Prov. {minutes.provisionalMinutes} · Conf. {minutes.confirmedMinutes}
+                                  {minutes.blockedMinutes > 0 ? ` · Bloq. ${minutes.blockedMinutes}` : ""} min
+                                </p>
+                                <div className="mt-1 flex flex-wrap gap-1">
+                                  {slotCases.map((item) => (
+                                    <span key={item.id} className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${funderClass(item.funder)}`}>
+                                      {item.initials} · {funderLabel(item.funder)} · {statusLabel(effectiveCaseStatus(item))}
+                                    </span>
+                                  ))}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {selected && selectedMinutes && (
+              <aside className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h2 className="text-lg font-semibold text-[var(--ribera-navy)]">
+                      {resourceLabel(selected.resourceId)} · {formatLiteDate(selected.date)} · {selected.shift === "morning" ? "Mañana" : "Tarde"}
+                    </h2>
+                    <p className="text-sm text-slate-600">
+                      Libre {selectedMinutes.freeMinutes} min · Provisional {selectedMinutes.provisionalMinutes} min · Confirmado {selectedMinutes.confirmedMinutes} min
+                    </p>
+                  </div>
+                  <button type="button" className="text-sm text-slate-500" onClick={() => setSelected(null)}>Cerrar</button>
+                </div>
+
+                {selectedRule && (
+                  <InlineNotice variant="warning" className="mt-3">
+                    {selectedRule.mode === "closed" ? "Turno cerrado" : "Turno limitado"} · {capacityReasonLabel(selectedRule.reasonCategory)} · {selectedRule.reason}
+                  </InlineNotice>
+                )}
+
+                <div className="mt-3 space-y-2">
+                  {selectedCases.length === 0 && <p className="text-sm text-slate-500">No hay casos en este hueco.</p>}
+                  {selectedCases.map((item) => (
+                    <article key={item.id} className="rounded-lg border border-slate-200 p-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <strong>{item.initials}</strong>
+                        <span className="text-xs text-slate-500">{item.demoCode}</span>
+                        <span className={`rounded px-2 py-0.5 text-xs ${statusClass(effectiveCaseStatus(item))}`}>{statusLabel(effectiveCaseStatus(item))}</span>
+                        <span className={`rounded px-2 py-0.5 text-xs ${funderClass(item.funder)}`}>{funderLabel(item.funder)}</span>
+                      </div>
+                      <p className="mt-1 text-sm text-slate-700">
+                        {item.procedure} · {clockFromShiftOffset(item.shift, item.startMinute)} · {item.durationMinutes} min · {item.surgeonInitials}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        Autorización {item.authorization} · Preoperatorio {item.preop} · EKON {item.ekonStatus}
+                        {isCensused(item) ? " · censado" : " · no censado"}
+                      </p>
+                      {item.incidentReason && <p className="mt-1 text-xs text-red-700">{item.incidentReason}</p>}
+                      {canOperateReservations(actor.role) && (
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => run(confirmCase(state, actor, item.id), "Caso confirmado.")}>Confirmar</button>
+                          <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => run(markIncident(state, actor, item.id, "Incidencia demo revisada en calendario"), "Incidencia registrada.")}>Marcar incidencia</button>
+                          <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => run(cancelOrReleaseCase(state, actor, item.id, "liberacion", "Liberación desde calendario Lite"), "Hueco liberado.")}>Liberar</button>
+                          <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => run(cancelOrReleaseCase(state, actor, item.id, "cancelacion", "Cancelación desde calendario Lite"), "Caso cancelado.")}>Cancelar</button>
+                        </div>
+                      )}
+                    </article>
+                  ))}
+                </div>
+
+                {canOperateReservations(actor.role) && !blocked && (
+                  <form
+                    className="mt-4 grid gap-2 rounded-lg border border-dashed border-slate-300 p-3 md:grid-cols-3"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      const form = new FormData(event.currentTarget);
+                      run(
+                        createProvisionalReservation(state, actor, {
+                          demoCode: String(form.get("demoCode") ?? ""),
+                          initials: String(form.get("initials") ?? ""),
+                          procedure: String(form.get("procedure") ?? ""),
+                          resourceId: selected.resourceId,
+                          date: selected.date,
+                          shift: selected.shift,
+                          durationMinutes: Number(form.get("durationMinutes") ?? 60),
+                          funder: String(form.get("funder") ?? "mutua") as LiteFunder,
+                          surgeonInitials: String(form.get("surgeonInitials") ?? "C.N."),
+                        }),
+                        "Reserva provisional creada.",
+                      );
+                    }}
+                  >
+                    <p className="md:col-span-3 text-sm font-semibold">Crear reserva provisional (datos demo)</p>
+                    <input name="demoCode" defaultValue="HC-LITE-DEMO-200" className="rounded border px-2 py-1.5 text-sm" />
+                    <input name="initials" defaultValue="U.V." className="rounded border px-2 py-1.5 text-sm" />
+                    <input name="procedure" defaultValue="Procedimiento demo" className="rounded border px-2 py-1.5 text-sm" />
+                    <input name="durationMinutes" type="number" defaultValue={60} className="rounded border px-2 py-1.5 text-sm" />
+                    <select name="funder" className="rounded border px-2 py-1.5 text-sm" defaultValue="mutua">
+                      {LITE_FUNDERS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+                    </select>
+                    <select name="surgeonInitials" className="rounded border px-2 py-1.5 text-sm" defaultValue="C.N.">
+                      <option value="C.N.">C.N.</option>
+                      <option value="C.S.">C.S.</option>
+                      <option value="E.D.">E.D.</option>
+                    </select>
+                    <button type="submit" className="btn-ribera-primary md:col-span-3">Reservar provisionalmente</button>
+                  </form>
+                )}
+                {blocked && <p className="mt-3 text-sm text-slate-600">Este hueco está cerrado: no se puede ofertar ni reservar.</p>}
+              </aside>
+            )}
+          </section>
+        )}
+
+        {tab === "capacidad" && (
+          <CapacityPanel
+            state={state}
+            actor={actor}
+            weekDates={weekDates}
+            onApply={(input) => run(applyCapacityRule(state, actor, input), "Capacidad actualizada.")}
+            onReopen={(target) => run(reopenCapacity(state, actor, target, "Reapertura desde cuadro de mandos Lite"), "Turno reabierto.")}
+          />
+        )}
+
+        {tab === "circuito" && (
+          <CircuitPanel
+            state={state}
+            actor={actor}
+            onChange={persist}
+            onError={setError}
+            onNotice={setNotice}
+          />
+        )}
+
+        {tab === "cierre" && (
+          <ThursdayPanel
+            state={state}
+            actor={actor}
+            onCall={(caseId, status, arrival) => run(updateCallStatus(state, actor, caseId, status, arrival), "Llamada registrada.")}
+          />
+        )}
+
+        {tab === "auditoria" && (
+          <section className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+            <table className="w-full min-w-[900px] text-sm">
+              <thead>
+                <tr className="bg-slate-50 text-left">
+                  <th className="px-3 py-2">Fecha/hora</th>
+                  <th className="px-3 py-2">Quién</th>
+                  <th className="px-3 py-2">Acción</th>
+                  <th className="px-3 py-2">Anterior</th>
+                  <th className="px-3 py-2">Nuevo</th>
+                  <th className="px-3 py-2">Motivo</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[...state.audit].reverse().map((event) => (
+                  <tr key={event.id} className="border-t">
+                    <td className="px-3 py-2 text-slate-600">{new Date(event.timestamp).toLocaleString("es-ES")}</td>
+                    <td className="px-3 py-2">{event.actorName} · {liteRoleLabel(event.actorRole)}</td>
+                    <td className="px-3 py-2 font-medium">{formatAuditAction(event.action)}</td>
+                    <td className="px-3 py-2 text-xs">{event.previousValue || "—"}</td>
+                    <td className="px-3 py-2 text-xs">{event.newValue}</td>
+                    <td className="px-3 py-2 text-xs">{event.reason}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+        )}
+
+        {tab === "ekon" && (
+          <section className="space-y-4">
+            <InlineNotice variant="info">
+              El puente genera un documento estructurado para la IA de EKON. El censado solo se marca cuando hay confirmación comprobable EKON-DEMO-….
+            </InlineNotice>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                className="btn-ribera-primary"
+                onClick={() => {
+                  const doc = buildEkonHandoffDocument(state, actor, "humano");
+                  setEkonPreview({ json: JSON.stringify(doc, null, 2), markdown: renderEkonHandoffMarkdown(doc) });
+                }}
+              >
+                Generar documento (clic administrativo)
+              </button>
+              <button
+                type="button"
+                className="btn-ribera-outline"
+                onClick={() => {
+                  const doc = buildEkonHandoffDocument(state, actor, "agente_ia");
+                  setEkonPreview({ json: JSON.stringify(doc, null, 2), markdown: renderEkonHandoffMarkdown(doc) });
+                }}
+              >
+                Generar documento (agente IA)
+              </button>
+              {ekonPreview && (
+                <>
+                  <button type="button" className="btn-ribera-secondary" onClick={() => downloadText("qxflow-lite-puente-ekon.json", ekonPreview.json, "application/json")}>
+                    Descargar JSON
+                  </button>
+                  <button type="button" className="btn-ribera-secondary" onClick={() => downloadText("qxflow-lite-puente-ekon.md", ekonPreview.markdown, "text/markdown")}>
+                    Descargar Markdown
+                  </button>
+                  <button
+                    type="button"
+                    className="rounded bg-[var(--ribera-navy)] px-3 py-2 text-sm font-semibold text-white"
+                    onClick={() => {
+                      const ids = casesReadyForEkonDocument(state).map((item) => item.id);
+                      const fallback = state.cases.filter((item) => item.authorization === "aprobada" && item.ekonStatus !== "confirmado_ekon").map((item) => item.id);
+                      run(markEkonDocumentSent(state, actor, ids.length ? ids : fallback, "humano"), "Documento marcado como enviado a la IA de EKON (simulado). El envío no marca censado.");
+                    }}
+                  >
+                    Marcar enviado a IA EKON
+                  </button>
+                </>
+              )}
+            </div>
+            {ekonPreview && (
+              <div className="grid gap-3 lg:grid-cols-2">
+                <pre className="max-h-96 overflow-auto rounded-xl border bg-white p-3 text-xs">{ekonPreview.markdown}</pre>
+                <pre className="max-h-96 overflow-auto rounded-xl border bg-slate-900 p-3 text-xs text-slate-100">{ekonPreview.json}</pre>
+              </div>
+            )}
+            <div className="space-y-2">
+              {state.cases.filter((item) => !item.cancelled).map((item) => (
+                <article key={item.id} className="rounded-lg border bg-white p-3 text-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p><strong>{item.initials}</strong> · {item.demoCode} · {item.ekonStatus} · {isCensused(item) ? "censado" : "no censado"}</p>
+                    {item.ekonStatus === "documento_enviado_ia_ekon" && (
+                      <div className="flex gap-2">
+                        <input value={confirmRef} onChange={(event) => setConfirmRef(event.target.value)} className="rounded border px-2 py-1 text-xs" />
+                        <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => run(confirmEkonCensus(state, actor, item.id, confirmRef === "EKON-DEMO-" ? `EKON-DEMO-${item.demoCode.slice(-3)}` : confirmRef), "Acuse CENSAR registrado.")}>
+                          Acuse creado
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </article>
+              ))}
+            </div>
+            <div className="space-y-2">
+              <h3 className="font-semibold">Operaciones EKON (CENSAR / MODIFICAR / CITAR)</h3>
+              {state.ekonOperations.length === 0 && <p className="text-sm text-slate-500">Todavía no hay operaciones enviadas.</p>}
+              {state.ekonOperations.map((op) => (
+                <article key={op.idempotencyKey} className="rounded-lg border bg-white p-3 text-sm">
+                  <p><strong>{op.operation}</strong> · {op.demoCode} · {op.ackStatus} · clave {op.idempotencyKey}</p>
+                  <p className="text-xs text-slate-500">Aprobador: {op.approverName} · NHC no inventado</p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {(["creado", "existente_verificado", "duplicado_ambiguo", "rechazado", "pendiente", "resultado_incierto"] as LiteEkonAckStatus[]).map((ack) => (
+                      <button key={ack} type="button" className="rounded border px-2 py-1 text-xs" onClick={() => run(applyEkonAck(state, actor, op.idempotencyKey, ack, ack === "creado" || ack === "existente_verificado" ? `EKON-DEMO-${op.demoCode.slice(-3)}` : `EKON-DEMO-${ack}`), `Acuse ${ack} registrado.`)}>
+                        {ack}
+                      </button>
+                    ))}
+                    <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => run(retryEkonOperation(state, actor, op.idempotencyKey), "Reintento idempotente procesado.")}>Reintentar</button>
+                    {op.reconciliationRequired && (
+                      <>
+                        <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => run(reconcileUncertainAck(state, actor, op.idempotencyKey, "existente_verificado", `EKON-DEMO-${op.demoCode.slice(-3)}`), "Conciliación: existente verificado.")}>Conciliar existente</button>
+                        <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => run(reconcileUncertainAck(state, actor, op.idempotencyKey, "rechazado", "EKON-DEMO-RECHAZO"), "Conciliación: rechazado.")}>Conciliar rechazo</button>
+                      </>
+                    )}
+                  </div>
+                </article>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {tab === "escenarios" && (
+          <section className="space-y-3 rounded-xl border bg-white p-4">
+            <h2 className="text-lg font-semibold text-[var(--ribera-navy)]">Escenarios adversos ejecutables</h2>
+            <p className="text-sm text-slate-600">Tres pruebas para Desarrollo Informático, siempre con datos ficticios.</p>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className="btn-ribera-primary" onClick={() => { const result = runConcurrencyScenario(state); persist(result.state); setNotice(result.notice); setError(result.error ?? ""); }}>
+                1. Dos administrativos, mismo hueco
+              </button>
+              <button type="button" className="btn-ribera-primary" onClick={() => { const result = runOccupiedClosureScenario(state); persist(result.state); setNotice(result.notice); setError(result.error ?? ""); }}>
+                2. Cierre de quirófano ocupado
+              </button>
+              <button type="button" className="btn-ribera-primary" onClick={() => { const result = runUncertainEkonScenario(state); persist(result.state); setNotice(result.notice); setError(result.error ?? ""); }}>
+                3. EKON resultado_incierto
+              </button>
+            </div>
+            {state.lastScenarioNotice && <InlineNotice variant="info">{state.lastScenarioNotice}</InlineNotice>}
+          </section>
+        )}
+      </main>
+    </div>
+  );
+}
+
+function CapacityPanel({
+  state,
+  actor,
+  weekDates,
+  onApply,
+  onReopen,
+}: {
+  state: LiteState;
+  actor: LiteActor;
+  weekDates: string[];
+  onApply: (input: {
+    date: string;
+    resourceId: LiteResourceId;
+    shift: LiteShift;
+    mode: "closed" | "limited";
+    availableMinutes?: number;
+    reasonCategory: LiteCapacityReason;
+    reason: string;
+  }) => void;
+  onReopen: (target: { date: string; resourceId: LiteResourceId; shift: LiteShift }) => void;
+}) {
+  const [date, setDate] = useState(weekDates[0] ?? "");
+  const [resourceId, setResourceId] = useState<LiteResourceId>("Q1");
+  const [shift, setShift] = useState<LiteShift>("morning");
+  const [mode, setMode] = useState<"closed" | "limited">("closed");
+  const [availableMinutes, setAvailableMinutes] = useState(120);
+  const [reasonCategory, setReasonCategory] = useState<LiteCapacityReason>("falta_anestesista");
+  const [reason, setReason] = useState("Falta de personal (demo)");
+
+  if (!canManageCapacity(actor.role)) {
+    return <InlineNotice variant="warning">Cambie al perfil Gestor o Gestor Anestesista para limitar o cerrar quirófanos y turnos.</InlineNotice>;
+  }
+
+  return (
+    <section className="space-y-4">
+      <div className="rounded-xl border bg-white p-4">
+        <h2 className="text-lg font-semibold text-[var(--ribera-navy)]">Cuadro de mandos · control de capacidad</h2>
+        <p className="mt-1 text-sm text-slate-600">Cierre o limite un quirófano/turno por vacaciones, bajas o falta de anestesista, enfermería o TCAE. El calendario del administrativo bloqueará esos huecos.</p>
+        <div className="mt-3 grid gap-2 md:grid-cols-3">
+          <select value={date} onChange={(event) => setDate(event.target.value)} className="rounded border px-2 py-1.5 text-sm">
+            {weekDates.map((item) => <option key={item} value={item}>{formatLiteDate(item)}</option>)}
+          </select>
+          <select value={resourceId} onChange={(event) => setResourceId(event.target.value as LiteResourceId)} className="rounded border px-2 py-1.5 text-sm">
+            {LITE_RESOURCES.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+          </select>
+          <select value={shift} onChange={(event) => setShift(event.target.value as LiteShift)} className="rounded border px-2 py-1.5 text-sm">
+            {LITE_SHIFTS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+          </select>
+          <select value={mode} onChange={(event) => setMode(event.target.value as "closed" | "limited")} className="rounded border px-2 py-1.5 text-sm">
+            <option value="closed">Cerrar turno</option>
+            <option value="limited">Limitar minutos</option>
+          </select>
+          {mode === "limited" && (
+            <input type="number" value={availableMinutes} onChange={(event) => setAvailableMinutes(Number(event.target.value))} className="rounded border px-2 py-1.5 text-sm" />
+          )}
+          <select value={reasonCategory} onChange={(event) => setReasonCategory(event.target.value as LiteCapacityReason)} className="rounded border px-2 py-1.5 text-sm">
+            {LITE_CAPACITY_REASONS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+          </select>
+          <input value={reason} onChange={(event) => setReason(event.target.value)} className="rounded border px-2 py-1.5 text-sm md:col-span-2" />
+          <button
+            type="button"
+            className="btn-ribera-primary"
+            onClick={() => onApply({ date, resourceId, shift, mode, availableMinutes, reasonCategory, reason })}
+          >
+            Aplicar control de capacidad
+          </button>
+        </div>
+      </div>
+      <div className="space-y-2">
+        {state.capacity.map((rule) => (
+          <article key={rule.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-white p-3 text-sm">
+            <p>
+              {formatLiteDate(rule.date)} · {rule.resourceId} · {rule.shift === "morning" ? "Mañana" : "Tarde"} · {rule.mode === "closed" ? "Cerrado" : `Limitado a ${rule.availableMinutes} min`} · {rule.reason}
+            </p>
+            <button type="button" className="text-[var(--ribera-red)]" onClick={() => onReopen(rule)}>Reabrir</button>
+          </article>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function CircuitPanel({
+  state,
+  actor,
+  onChange,
+  onError,
+  onNotice,
+}: {
+  state: LiteState;
+  actor: LiteActor;
+  onChange: (state: LiteState) => void;
+  onError: (value: string) => void;
+  onNotice: (value: string) => void;
+}) {
+  const apply = (result: { state: LiteState; error?: string }, ok: string) => {
+    if (result.error) {
+      onError(result.error);
+      return;
+    }
+    onChange(result.state);
+    onError("");
+    onNotice(ok);
+  };
+
+  return (
+    <section className="space-y-4">
+      <InlineNotice variant="info">{shadowModeNotice()}</InlineNotice>
+      <div className="rounded-xl border bg-white p-4">
+        <h2 className="font-semibold">Caducidad de reserva provisional</h2>
+        <p className="text-sm text-slate-600">Plazo actual: {state.provisionalTtlHours} h · aviso {state.expiryWarningHours} h antes. Si no llega la tabla, se avisa y solo después se libera. Una reserva provisional nunca es un paciente confirmado.</p>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <button type="button" className="btn-ribera-secondary" onClick={() => apply(setExpiryPolicy(state, 48, 12), "Plazo de caducidad actualizado.")}>Plazo 48 h / aviso 12 h</button>
+          <button type="button" className="btn-ribera-secondary" onClick={() => { onChange(warnUpcomingExpirations(state, actor)); onNotice("Aviso de expiración próxima mostrado."); }}>Mostrar aviso de caducidad</button>
+          <button type="button" className="btn-ribera-secondary" onClick={() => apply(releaseExpiredProvisionals(state, actor), "Reservas caducadas liberadas tras el aviso.")}>Liberar caducadas</button>
+        </div>
+        <div className="mt-3 space-y-1 text-sm">
+          {state.cases.filter((item) => item.requiresRevalidation && !item.cancelled).map((item) => (
+            <div key={item.id} className="flex flex-wrap items-center gap-2">
+              <span>{item.demoCode} exige revalidación de preoperatorio/financiación.</span>
+              <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => apply(revalidateCaseAfterClose(state, actor, item.id, "Revalidación coordinador demo"), "Caso revalidado.")}>Revalidar</button>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="rounded-xl border bg-white p-4">
+        <h2 className="font-semibold text-[var(--ribera-navy)]">Delegación progresiva</h2>
+        <p className="text-sm text-slate-600">Nivel actual: {state.delegationLevel === 0 ? "solo humanos" : state.delegationLevel === 1 ? "IA propone, humano valida" : "IA prepara también el documento EKON; humano confirma"}.</p>
+        <div className="mt-2 flex gap-2">
+          {[0, 1, 2].map((level) => (
+            <button key={level} type="button" className={`rounded px-3 py-1.5 text-sm ${state.delegationLevel === level ? "bg-[var(--ribera-navy)] text-white" : "border"}`} onClick={() => onChange(setDelegationLevel(state, level as 0 | 1 | 2))}>
+              Nivel {level}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="rounded-xl border bg-white p-4">
+        <h2 className="font-semibold">1. Solicitud de disponibilidad</h2>
+        <ul className="mt-2 space-y-1 text-sm">
+          {state.requests.map((item) => (
+            <li key={item.id}>{item.surgeonInitials} · {item.procedure} · {formatLiteDate(item.preferredDate)} · {item.status}</li>
+          ))}
+        </ul>
+        <button
+          type="button"
+          className="btn-ribera-secondary mt-3"
+          onClick={() => apply(createAvailabilityRequest(state, actor, {
+            surgeonInitials: "C.S.",
+            procedure: "Nueva solicitud demo",
+            preferredDate: liteWeekDates(liteNextWeekStart())[1]!,
+            preferredShift: "morning",
+            durationMinutes: 60,
+            funder: "aseguradora",
+          }), "Solicitud registrada.")}
+        >
+          Registrar solicitud demo
+        </button>
+      </div>
+
+      <div className="rounded-xl border bg-white p-4">
+        <h2 className="font-semibold">2 y 3. Tabla multipaciente · IA en modo sombra</h2>
+        <button type="button" className="btn-ribera-primary mt-2" onClick={() => { onChange(loadShadowTable(state, actor)); onNotice("Tabla demo cargada. La IA propone; usted valida."); }}>
+          Cargar tabla simulada
+        </button>
+        <div className="mt-3 space-y-2">
+          {state.shadowProposals.map((proposal) => (
+            <article key={proposal.id} className="rounded-lg border p-3 text-sm">
+              <p><strong>Fila {proposal.rowIndex}</strong> · {proposal.demoCode || "sin código"} · {proposal.initials || "sin iniciales"} · {proposal.recommendation}</p>
+              {proposal.issues.length > 0 && <p className="text-xs text-amber-800">{proposal.issues.join(" · ")}</p>}
+              <div className="mt-2 flex gap-2">
+                <button type="button" className="rounded border px-2 py-1 text-xs" disabled={proposal.validated || proposal.rejected} onClick={() => apply(validateShadowProposal(state, actor, proposal.id), "Alta validada por una persona.")}>Validar alta</button>
+                <button type="button" className="rounded border px-2 py-1 text-xs" disabled={proposal.validated || proposal.rejected} onClick={() => apply(rejectShadowProposal(state, actor, proposal.id, "Revisión humana"), "Propuesta rechazada.")}>Rechazar</button>
+                {proposal.validated && <span className="text-xs text-emerald-700">Validada</span>}
+                {proposal.rejected && <span className="text-xs text-slate-500">Rechazada</span>}
+              </div>
+            </article>
+          ))}
+        </div>
+      </div>
+
+      <div className="rounded-xl border bg-white p-4">
+        <h2 className="font-semibold">4. Financiación, EKON y preoperatorio</h2>
+        <div className="mt-3 space-y-2">
+          {state.cases.filter((item) => !item.cancelled).map((item) => (
+            <article key={item.id} className="rounded-lg border p-3 text-sm">
+              <p><strong>{item.initials}</strong> · {item.demoCode} · {funderLabel(item.funder)} · {item.circuitStep}</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => apply(updateAuthorization(state, actor, item.id, "aprobada"), "Financiación aprobada. Si faltaba, se propone cita de preoperatorio.")}>Aprobar financiación</button>
+                <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => apply(updateAuthorization(state, actor, item.id, "denegada"), "Financiación denegada.")}>Denegar</button>
+                <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => apply(updatePreop(state, actor, item.id, "apto"), "Preoperatorio apto.")}>Marcar preop apto</button>
+              </div>
+            </article>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function ThursdayPanel({
+  state,
+  actor,
+  onCall,
+}: {
+  state: LiteState;
+  actor: LiteActor;
+  onCall: (caseId: string, status: "confirmada" | "no_localizado", arrival?: string) => void;
+}) {
+  const checklist = buildThursdayChecklist(state);
+  const emails = buildSurgeonEmailPreviews(state);
+  void actor;
+  return (
+    <section className="space-y-4">
+      <div className="rounded-xl border bg-white p-4">
+        <h2 className="text-lg font-semibold text-[var(--ribera-navy)]">Cierre semanal del jueves · semana siguiente</h2>
+        <p className="text-sm text-slate-600">Verifique preoperatorio y financiación, y registre las llamadas de confirmación de fecha y hora de llegada.</p>
+        <div className="mt-3 space-y-2">
+          {checklist.map((item) => (
+            <article key={item.caseId} className="rounded-lg border p-3 text-sm">
+              <p><strong>{item.initials}</strong> · {item.demoCode} · {formatLiteDate(item.date)} · {item.resource} · {item.surgeonInitials}</p>
+              <p className="text-xs text-slate-600">Preop {item.preopOk ? "correcto" : "pendiente"} · Financiación {item.financingOk ? "correcta" : "pendiente"} · Llegada {item.arrivalTime}</p>
+              {item.blockers.length > 0 && <p className="text-xs text-amber-800">{item.blockers.join(" · ")}</p>}
+              {item.callPending && (
+                <div className="mt-2 flex gap-2">
+                  <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => onCall(item.caseId, "confirmada", item.arrivalTime)}>Confirmar llamada</button>
+                  <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => onCall(item.caseId, "no_localizado")}>No localizado</button>
+                </div>
+              )}
+            </article>
+          ))}
+        </div>
+      </div>
+      <div className="space-y-3">
+        <h3 className="font-semibold">Vista previa de correo por cirujano (iniciales)</h3>
+        {emails.map((email) => (
+          <article key={email.surgeonId} className="rounded-xl border bg-white p-4">
+            <p className="text-sm font-semibold">{email.subject}</p>
+            <pre className="mt-2 whitespace-pre-wrap text-xs text-slate-700">{email.body}</pre>
+          </article>
+        ))}
+      </div>
+    </section>
+  );
+}

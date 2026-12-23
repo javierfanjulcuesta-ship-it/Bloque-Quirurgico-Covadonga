@@ -2,6 +2,7 @@ import { DEMO_AUDIT_STORAGE_KEY } from "./demoAudit";
 import { DEMO_SLOT_CLOSURES_STORAGE_KEY } from "./demoBlockClosures";
 import { DEMO_GESTION_CITAS_STORAGE_KEY } from "./demoGestionCitasState";
 import { DEMO_OUTGOING_MAIL_STORAGE_KEY } from "./demoOutgoingMail";
+import { LITE_STORAGE_KEY } from "./lite/store";
 
 /**
  * Restablecer la demo: limpia sesión y todos los datos persistidos por la app
@@ -17,6 +18,7 @@ export const DEMO_LOCAL_STORAGE_KEYS = [
   DEMO_SLOT_CLOSURES_STORAGE_KEY,
   DEMO_GESTION_CITAS_STORAGE_KEY,
   DEMO_OUTGOING_MAIL_STORAGE_KEY,
+  LITE_STORAGE_KEY,
   "bloque_quirurgico_mensajes_gestor",
   "bloque_quirurgico_notificaciones",
   "bloque_quirurgico_pacientes_no_apto",
