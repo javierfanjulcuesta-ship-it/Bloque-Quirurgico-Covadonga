@@ -30,7 +30,7 @@ export type LiteEkonAckStatus =
   | "pendiente"
   | "resultado_incierto";
 
-export type LiteRole = "gestion-citas" | "gestor" | "gestor-anestesista";
+export type LiteRole = "gestion-citas" | "gestor" | "gestor-anestesista" | "cirujano";
 
 export type LiteCapacityMode = "closed" | "limited";
 export type LiteCapacityReason =
@@ -59,6 +59,8 @@ export interface LiteActor {
   id: string;
   name: string;
   role: LiteRole;
+  /** Cirujano ficticio autenticado cuando el perfil es consulta de fase futura. */
+  surgeonId?: string;
 }
 
 export interface LiteCase {

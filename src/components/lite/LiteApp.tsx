@@ -9,16 +9,19 @@ import {
   LITE_FUNDERS,
   LITE_RESOURCES,
   LITE_SHIFTS,
+  LITE_SURGEON_ACTORS,
+  LITE_SURGEONS,
   LITE_WEEKDAYS,
   canManageCapacity,
   canOperateReservations,
+  canViewAllSurgeons,
   capacityReasonLabel,
   funderLabel,
   liteRoleLabel,
   resourceLabel,
 } from "@/lib/lite/constants";
+import { projectCalendarForRole, projectedCasesInSlot } from "@/lib/lite/projection";
 import {
-  casesInSlot,
   detectOverlaps,
   effectiveCaseStatus,
   findCapacityRule,
@@ -58,7 +61,7 @@ import { listExpiryAlerts, releaseExpiredProvisionals, setExpiryPolicy, warnUpco
 import { applyEkonAck, reconcileUncertainAck, retryEkonOperation } from "@/lib/lite/ekonBridge";
 import { revalidateCaseAfterClose } from "@/lib/lite/circuit";
 import { runConcurrencyScenario, runOccupiedClosureScenario, runUncertainEkonScenario } from "@/lib/lite/scenarios";
-import { LITE_DEMO_BANNER, type LiteActor, type LiteCapacityReason, type LiteEkonAckStatus, type LiteFunder, type LiteResourceId, type LiteShift, type LiteSlotSelection, type LiteState } from "@/lib/lite/types";
+import { LITE_DEMO_BANNER, type LiteActor, type LiteCapacityReason, type LiteEkonAckStatus, type LiteFunder, type LiteResourceId, type LiteShift, type LiteSlotSelection, type LiteSlotVisualStatus, type LiteState } from "@/lib/lite/types";
 import { InlineNotice } from "@/components/ui/InlineNotice";
 
 type LiteTab = "calendario" | "capacidad" | "circuito" | "cierre" | "auditoria" | "ekon" | "escenarios";
@@ -147,6 +150,12 @@ export function LiteApp() {
     return liteWeekDates(start);
   }, [weekMode]);
 
+  const projection = useMemo(() => (state ? projectCalendarForRole(state, actor) : null), [state, actor]);
+  const surgeonMode = actor.role === "cirujano";
+  const visibleTabs = surgeonMode
+    ? TABS.filter((item) => item.id === "calendario")
+    : TABS;
+
   if (!modoDemo) {
     return (
       <main className="mx-auto max-w-3xl p-6">
@@ -162,7 +171,7 @@ export function LiteApp() {
   }
 
   const overlaps = detectOverlaps(state.cases);
-  const selectedCases = selected ? casesInSlot(state.cases, selected.date, selected.resourceId, selected.shift) : [];
+  const selectedCases = selected && projection ? projectedCasesInSlot(projection, selected.date, selected.resourceId, selected.shift) : [];
   const selectedRule = selected ? findCapacityRule(state.capacity, selected.date, selected.resourceId, selected.shift) : undefined;
   const selectedMinutes = selected
     ? summarizeSlotMinutes(state.cases, state.capacity, selected.date, selected.resourceId, selected.shift)
@@ -198,16 +207,42 @@ export function LiteApp() {
               Perfil demo
               <select
                 className="w-full max-w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-sm sm:ml-2 sm:w-auto"
-                value={actor.id}
-                onChange={(event) => setActor(LITE_ACTORS.find((item) => item.id === event.target.value) ?? LITE_ACTORS[0]!)}
+                value={actor.role === "cirujano" ? "cirujano-fase-futura" : actor.id}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  if (value === "cirujano-fase-futura") {
+                    setActor(LITE_SURGEON_ACTORS[0]!);
+                    setTab("calendario");
+                    setSelected(null);
+                    return;
+                  }
+                  setActor(LITE_ACTORS.find((item) => item.id === value) ?? LITE_ACTORS[0]!);
+                }}
               >
                 {LITE_ACTORS.map((item) => (
                   <option key={item.id} value={item.id}>
                     {item.name} · {liteRoleLabel(item.role)}
                   </option>
                 ))}
+                <option value="cirujano-fase-futura">Cirujano (fase futura · consulta)</option>
               </select>
             </label>
+            {surgeonMode && (
+              <label className="flex min-w-0 max-w-full flex-col gap-1 text-sm text-slate-700 sm:flex-row sm:items-center">
+                Cirujano autenticado
+                <select
+                  className="w-full max-w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-sm sm:ml-2 sm:w-auto"
+                  value={actor.surgeonId}
+                  onChange={(event) => setActor(LITE_SURGEON_ACTORS.find((item) => item.surgeonId === event.target.value) ?? LITE_SURGEON_ACTORS[0]!)}
+                >
+                  {LITE_SURGEON_ACTORS.map((item) => (
+                    <option key={item.id} value={item.surgeonId}>
+                      {item.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <button
               type="button"
               className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900"
@@ -232,7 +267,7 @@ export function LiteApp() {
           </div>
         </div>
         <nav className="mx-auto flex max-w-7xl flex-wrap gap-2 px-4 pb-3" aria-label="Secciones Lite">
-          {TABS.map((item) => (
+          {visibleTabs.map((item) => (
             <button
               key={item.id}
               type="button"
@@ -263,7 +298,12 @@ export function LiteApp() {
             Corte de recepción: miércoles 13:00. Cierre operativo: jueves. Una reserva provisional nunca equivale a paciente confirmado.
           </InlineNotice>
         )}
-        {expiryAlerts.length > 0 && (
+        {surgeonMode && (
+          <LiteInfo>
+            Modo Cirujano · fase futura de consulta de disponibilidad. Solo ve sus casos ficticios. Los huecos de otros profesionales aparecen como Ocupado, sin nombre, paciente, procedimiento ni financiador. Puede solicitar un hueco a Administración; no opera el circuito administrativo.
+          </LiteInfo>
+        )}
+        {expiryAlerts.length > 0 && !surgeonMode && (
           <InlineNotice variant="warning">
             Caducidad provisional: {expiryAlerts.map((item) => `${item.demoCode} (${item.phase === "aviso_caducidad" ? "aviso de expiración próxima" : "caducada"})`).join(" · ")}.
             Muestre el aviso antes de liberar.
@@ -283,7 +323,11 @@ export function LiteApp() {
                   Semana siguiente
                 </button>
               </div>
-              <p className="text-sm text-slate-600">Pulse un hueco para ver disponibilidad, reservar o revisar incidencias.</p>
+              <p className="text-sm text-slate-600">
+                {surgeonMode
+                  ? "Pulse un hueco para consultar disponibilidad. Los casos ajenos se muestran solo como ocupación anónima."
+                  : "Pulse un hueco para ver disponibilidad, reservar o revisar incidencias."}
+              </p>
             </div>
 
             <div className="grid gap-2 rounded-xl border border-slate-200 bg-white p-3 text-xs md:grid-cols-2">
@@ -319,32 +363,53 @@ export function LiteApp() {
                           {LITE_SHIFTS.map((shift) => {
                             const visual = slotVisualStatus(state.cases, state.capacity, date, resource.id, shift.id);
                             const minutes = summarizeSlotMinutes(state.cases, state.capacity, date, resource.id, shift.id);
-                            const slotCases = casesInSlot(state.cases, date, resource.id, shift.id);
+                            const slotCases = projection ? projectedCasesInSlot(projection, date, resource.id, shift.id) : [];
+                            const occupiedMinutes = minutes.provisionalMinutes + minutes.confirmedMinutes + minutes.incidentMinutes;
+                            const ownStatus = slotCases.find((item) => item.own)?.statusLabel;
+                            const surgeonVisual: LiteSlotVisualStatus = visual === "bloqueado" || visual === "limitado" || visual === "libre"
+                              ? visual
+                              : slotCases.some((item) => item.own && item.statusLabel === "incidencia")
+                                ? "incidencia"
+                                : ownStatus === "confirmado" || ownStatus === "provisional" || ownStatus === "incidencia"
+                                  ? ownStatus
+                                  : "provisional";
                             return (
                               <button
                                 key={shift.id}
                                 type="button"
                                 onClick={() => setSelected({ date, resourceId: resource.id, shift: shift.id })}
-                                className={`mb-2 w-full rounded-lg border p-2 text-left ${statusClass(visual)}`}
+                                className={`mb-2 w-full rounded-lg border p-2 text-left ${statusClass(surgeonMode ? surgeonVisual : visual)}`}
                               >
                                 <div className="flex items-center justify-between gap-2">
                                   <span className="text-xs font-semibold">{shift.label}</span>
-                                  <span className="text-[11px]">{statusLabel(visual)}</span>
+                                  <span className="text-[11px]">{surgeonMode ? (slotCases.some((item) => item.own) || surgeonVisual === "libre" || surgeonVisual === "bloqueado" || surgeonVisual === "limitado" ? statusLabel(surgeonVisual) : "Ocupado") : statusLabel(visual)}</span>
                                 </div>
                                 <p className="mt-1 text-[11px] text-slate-600">
-                                  Libre {minutes.freeMinutes} · Prov. {minutes.provisionalMinutes} · Conf. {minutes.confirmedMinutes}
-                                  {minutes.blockedMinutes > 0 ? ` · Bloq. ${minutes.blockedMinutes}` : ""} min
+                                  {surgeonMode
+                                    ? `Libre ${minutes.freeMinutes} · Ocupado ${occupiedMinutes}${minutes.blockedMinutes > 0 ? ` · Bloq. ${minutes.blockedMinutes}` : ""} min`
+                                    : `Libre ${minutes.freeMinutes} · Prov. ${minutes.provisionalMinutes} · Conf. ${minutes.confirmedMinutes}${minutes.blockedMinutes > 0 ? ` · Bloq. ${minutes.blockedMinutes}` : ""} min`}
                                 </p>
                                 <div className="mt-1 flex flex-wrap gap-1">
                                   {slotCases.map((item) => (
-                                    <span key={item.id} className="flex flex-wrap gap-1">
-                                      <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${statusClass(effectiveCaseStatus(item))}`}>
-                                        {item.initials} · {statusLabel(effectiveCaseStatus(item))}
+                                    item.anonymous ? (
+                                      <span key={item.id} className="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                                        Ocupado · {item.durationMinutes} min
                                       </span>
-                                      <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${funderClass(item.funder)}`}>
-                                        {funderLabel(item.funder)}
+                                    ) : (
+                                      <span key={item.id} className="flex flex-wrap gap-1">
+                                        <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${statusClass(item.statusLabel ?? "provisional")}`}>
+                                          {item.initials} · {statusLabel((item.statusLabel ?? "provisional") as "provisional")}
+                                        </span>
+                                        {item.funder && (
+                                          <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${funderClass(item.funder)}`}>
+                                            {funderLabel(item.funder)}
+                                          </span>
+                                        )}
+                                        {canViewAllSurgeons(actor.role) && item.surgeonInitials && (
+                                          <span className="rounded bg-white/70 px-1.5 py-0.5 text-[10px] text-slate-600">{item.surgeonInitials}</span>
+                                        )}
                                       </span>
-                                    </span>
+                                    )
                                   ))}
                                 </div>
                               </button>
@@ -366,7 +431,9 @@ export function LiteApp() {
                       {resourceLabel(selected.resourceId)} · {formatLiteDate(selected.date)} · {selected.shift === "morning" ? "Mañana" : "Tarde"}
                     </h2>
                     <p className="text-sm text-slate-600">
-                      Libre {selectedMinutes.freeMinutes} min · Provisional {selectedMinutes.provisionalMinutes} min · Confirmado {selectedMinutes.confirmedMinutes} min
+                      {surgeonMode
+                        ? `Libre ${selectedMinutes.freeMinutes} min · Ocupado ${selectedMinutes.provisionalMinutes + selectedMinutes.confirmedMinutes + selectedMinutes.incidentMinutes} min`
+                        : `Libre ${selectedMinutes.freeMinutes} min · Provisional ${selectedMinutes.provisionalMinutes} min · Confirmado ${selectedMinutes.confirmedMinutes} min`}
                     </p>
                   </div>
                   <button type="button" className="text-sm text-slate-500" onClick={() => setSelected(null)}>Cerrar</button>
@@ -381,19 +448,24 @@ export function LiteApp() {
                 <div className="mt-3 space-y-2">
                   {selectedCases.length === 0 && <p className="text-sm text-slate-500">No hay casos en este hueco.</p>}
                   {selectedCases.map((item) => (
+                    item.anonymous ? (
+                      <article key={item.id} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                        <p className="text-sm font-semibold text-slate-800">Ocupado</p>
+                        <p className="text-xs text-slate-600">{item.durationMinutes} min · ocupación del turno para valorar disponibilidad</p>
+                      </article>
+                    ) : (
                     <article key={item.id} className="rounded-lg border border-slate-200 p-3">
                       <div className="flex flex-wrap items-center gap-2">
                         <strong>{item.initials}</strong>
                         <span className="text-xs text-slate-500">{item.demoCode}</span>
-                        <span className={`rounded px-2 py-0.5 text-xs ${statusClass(effectiveCaseStatus(item))}`}>{statusLabel(effectiveCaseStatus(item))}</span>
-                        <span className={`rounded px-2 py-0.5 text-xs ${funderClass(item.funder)}`}>{funderLabel(item.funder)}</span>
+                        <span className={`rounded px-2 py-0.5 text-xs ${statusClass(item.statusLabel ?? "provisional")}`}>{statusLabel((item.statusLabel ?? "provisional") as "provisional")}</span>
+                        {item.funder && <span className={`rounded px-2 py-0.5 text-xs ${funderClass(item.funder)}`}>{funderLabel(item.funder)}</span>}
                       </div>
                       <p className="mt-1 text-sm text-slate-700">
                         {item.procedure} · {clockFromShiftOffset(item.shift, item.startMinute)} · {item.durationMinutes} min · {item.surgeonInitials}
                       </p>
                       <p className="text-xs text-slate-500">
                         Autorización {item.authorization} · Preoperatorio {item.preop} · EKON {item.ekonStatus}
-                        {isCensused(item) ? " · censado" : " · no censado"}
                       </p>
                       {item.incidentReason && <p className="mt-1 text-xs text-red-700">{item.incidentReason}</p>}
                       {canOperateReservations(actor.role) && (
@@ -405,6 +477,7 @@ export function LiteApp() {
                         </div>
                       )}
                     </article>
+                    )
                   ))}
                 </div>
 
@@ -450,13 +523,54 @@ export function LiteApp() {
                     <button type="submit" className="btn-ribera-primary md:col-span-3">Reservar provisionalmente</button>
                   </form>
                 )}
+                {surgeonMode && !blocked && (
+                  <form
+                    className="mt-4 grid gap-2 rounded-lg border border-dashed border-slate-300 p-3 md:grid-cols-2"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      const form = new FormData(event.currentTarget);
+                      const surgeon = LITE_SURGEONS.find((item) => item.id === actor.surgeonId) ?? LITE_SURGEONS[0]!;
+                      run(
+                        createAvailabilityRequest(state, actor, {
+                          surgeonInitials: surgeon.initials,
+                          procedure: String(form.get("procedure") ?? "Consulta de disponibilidad demo"),
+                          preferredDate: selected.date,
+                          preferredShift: selected.shift,
+                          durationMinutes: Number(form.get("durationMinutes") ?? 60),
+                          funder: String(form.get("funder") ?? "mutua") as LiteFunder,
+                        }),
+                        "Solicitud enviada a Administración. El cirujano no reserva ni pisa la operación humana.",
+                      );
+                    }}
+                  >
+                    <p className="md:col-span-2 text-sm font-semibold">Solicitar hueco a Administración</p>
+                    <label className="text-xs text-slate-600">Procedimiento demo<input name="procedure" defaultValue="Consulta de disponibilidad demo" className="mt-1 w-full rounded border px-2 py-1.5 text-sm" /></label>
+                    <label className="text-xs text-slate-600">Duración (min)<input name="durationMinutes" type="number" defaultValue={60} className="mt-1 w-full rounded border px-2 py-1.5 text-sm" /></label>
+                    <label className="text-xs text-slate-600">Financiador
+                      <select name="funder" className="mt-1 w-full rounded border px-2 py-1.5 text-sm" defaultValue="mutua">
+                        {LITE_FUNDERS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+                      </select>
+                    </label>
+                    <button type="submit" className="btn-ribera-primary md:col-span-2">Enviar solicitud</button>
+                  </form>
+                )}
+                {surgeonMode && (
+                  <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                    <p className="text-sm font-semibold">Mi resumen ficticio</p>
+                    <ul className="mt-2 space-y-1 text-xs text-slate-700">
+                      {(projection?.cases.filter((item) => item.own) ?? []).map((item) => (
+                        <li key={item.id}>{item.initials} · {item.demoCode} · {item.procedure} · {item.date} · {item.durationMinutes} min</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
                 {blocked && <p className="mt-3 text-sm text-slate-600">Este hueco está cerrado: no se puede ofertar ni reservar.</p>}
               </aside>
             )}
           </section>
         )}
 
-        {tab === "capacidad" && (
+        {tab === "capacidad" && !surgeonMode && (
           <CapacityPanel
             state={state}
             actor={actor}
@@ -466,7 +580,7 @@ export function LiteApp() {
           />
         )}
 
-        {tab === "circuito" && (
+        {tab === "circuito" && !surgeonMode && (
           <CircuitPanel
             state={state}
             actor={actor}
@@ -476,7 +590,7 @@ export function LiteApp() {
           />
         )}
 
-        {tab === "cierre" && (
+        {tab === "cierre" && !surgeonMode && (
           <ThursdayPanel
             state={state}
             actor={actor}
@@ -484,7 +598,7 @@ export function LiteApp() {
           />
         )}
 
-        {tab === "auditoria" && (
+        {tab === "auditoria" && !surgeonMode && (
           <section className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
             <table className="w-full min-w-[900px] text-sm">
               <thead>
@@ -513,7 +627,7 @@ export function LiteApp() {
           </section>
         )}
 
-        {tab === "ekon" && (
+        {tab === "ekon" && !surgeonMode && (
           <section className="space-y-4">
             <LiteInfo>
               El puente genera un documento estructurado para la IA de EKON. El censado solo se marca cuando hay confirmación comprobable EKON-DEMO-….
@@ -611,7 +725,7 @@ export function LiteApp() {
           </section>
         )}
 
-        {tab === "escenarios" && (
+        {tab === "escenarios" && !surgeonMode && (
           <section className="space-y-3 rounded-xl border bg-white p-4">
             <h2 className="text-lg font-semibold text-[var(--ribera-navy)]">Escenarios adversos ejecutables</h2>
             <p className="text-sm text-slate-600">Tres pruebas para Desarrollo Informático, siempre con datos ficticios.</p>

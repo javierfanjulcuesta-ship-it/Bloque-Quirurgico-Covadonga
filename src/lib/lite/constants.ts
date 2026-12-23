@@ -63,10 +63,22 @@ export const LITE_SURGEONS = [
   { id: "lite-endoscopista", name: "Endoscopista Demo", initials: "E.D." },
 ] as const;
 
+export const LITE_SURGEON_ACTORS: LiteActor[] = LITE_SURGEONS.map((surgeon) => ({
+  id: `lite-actor-${surgeon.id}`,
+  name: surgeon.name,
+  role: "cirujano",
+  surgeonId: surgeon.id,
+}));
+
 export function liteRoleLabel(role: LiteRole): string {
   if (role === "gestion-citas") return "Administrativo / Gestión de citas";
   if (role === "gestor-anestesista") return "Gestor Anestesista";
+  if (role === "cirujano") return "Cirujano (fase futura · consulta)";
   return "Gestor";
+}
+
+export function canViewAllSurgeons(role: LiteRole): boolean {
+  return role === "gestion-citas" || role === "gestor" || role === "gestor-anestesista";
 }
 
 export function canManageCapacity(role: LiteRole): boolean {

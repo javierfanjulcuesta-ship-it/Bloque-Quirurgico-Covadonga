@@ -15,10 +15,22 @@ QxFlow Reservas Lite es una vista de demostración, aislada y deliberadamente se
 
 1. Arranque la aplicación en modo demostración (`npm run dev` en desarrollo, o el despliegue `isolated-demo`).
 2. En la pantalla de acceso pulse **Abrir QxFlow Reservas Lite**, o entre directamente en `/lite`.
-3. Elija el perfil demo: Administrativo / Gestión de citas, Gestor o Gestor Anestesista.
+3. Elija el perfil demo: Administrativo / Gestión de citas (activo por defecto en Fase 1), Gestor o Gestor Anestesista. El perfil **Cirujano (fase futura · consulta)** queda preparado, pero no es el perfil de trabajo de esta fase.
 4. Use **Restablecer Lite** para volver al juego de datos ficticios inicial.
 
 No hace falta iniciar sesión con usuarios de producción.
+
+## 2.1. Matriz de visibilidad por perfil
+
+La proyección del calendario (`projectCalendarForRole`) aplica las mismas reglas de QxFlow: el cirujano solo ve lo propio (`booking:view:own`); Administración y Gestión ven el conjunto.
+
+| Perfil | Ve todos los cirujanos | Ve casos/pacientes ficticios ajenos | Controla aperturas/cierres | Opera el circuito administrativo |
+| --- | --- | --- | --- | --- |
+| **Administrativa** | Sí | Sí | No | Sí (Fase 1, perfil por defecto) |
+| **Gestor / Anestesia** | Sí | Sí | Sí | Sí, como coordinación |
+| **Cirujano (fase futura · consulta)** | No | No. Los huecos ajenos se proyectan como **Ocupado** + duración | No | No. Puede consultar disponibilidad, ver su resumen ficticio y solicitar hueco a Administración |
+
+En modo Cirujano el objeto que llega a la vista no contiene el nombre de otro cirujano ni iniciales, código demo, procedimiento o financiador de pacientes ajenos. El aislamiento no depende de ocultar datos solo con CSS.
 
 ## 3. Circuito completo de programación
 

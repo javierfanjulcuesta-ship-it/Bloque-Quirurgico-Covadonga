@@ -15,3 +15,4 @@ export * from "./expiry";
 export * from "./operationalClose";
 export * from "./concurrency";
 export * from "./scenarios";
+export * from "./projection";

@@ -36,7 +36,7 @@ export function createAvailabilityRequest(
   },
   now = new Date(),
 ): { state: LiteState; error?: string } {
-  if (!canOperateReservations(actor.role)) return { state, error: "Rol no autorizado." };
+  if (!canOperateReservations(actor.role) && actor.role !== "cirujano") return { state, error: "Rol no autorizado." };
   if (!input.procedure.trim()) return { state, error: "Indique el procedimiento demo." };
   const request = {
     id: `req-${now.getTime()}`,
