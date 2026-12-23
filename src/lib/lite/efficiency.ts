@@ -14,7 +14,7 @@ import type {
 
 const SHORT_CASE_MAX = 120;
 const NEARLY_EMPTY_MINUTES = 60;
-const SIMULTANEOUS_SURGEON_LIMIT = 3;
+const OR_IDS: LiteResourceId[] = ["Q1", "Q2", "Q3"];
 
 const LEVEL_LABEL: Record<LiteEfficiencyLevel, { label: string; shortLabel: string }> = {
   recomendado: { label: "Recomendado (Prioritario)", shortLabel: "Recomendado" },
@@ -33,6 +33,46 @@ function casesInShift(cases: LiteState["cases"], date: string, shift: LiteShift)
 
 function occupiedMinutes(cases: LiteState["cases"]): number {
   return cases.reduce((sum, item) => sum + item.durationMinutes, 0);
+}
+
+function openOperatingRooms(
+  capacity: LiteState["capacity"],
+  date: string,
+  shift: LiteShift,
+): number {
+  return OR_IDS.filter((resourceId) => slotAvailableMinutes(capacity, date, resourceId, shift) > 0).length;
+}
+
+function nextSequentialStart(slotCases: LiteState["cases"]): number {
+  return slotCases.reduce((end, item) => Math.max(end, item.startMinute + item.durationMinutes), 0);
+}
+
+function maxSimultaneousSurgeons(
+  shiftCases: LiteState["cases"],
+  candidate?: { surgeonId: string; startMinute: number; durationMinutes: number } | null,
+): number {
+  const intervals = shiftCases.map((item) => ({
+    surgeonId: item.surgeonId,
+    start: item.startMinute,
+    end: item.startMinute + item.durationMinutes,
+  }));
+  if (candidate) {
+    intervals.push({
+      surgeonId: candidate.surgeonId,
+      start: candidate.startMinute,
+      end: candidate.startMinute + candidate.durationMinutes,
+    });
+  }
+  const points = [...new Set(intervals.flatMap((item) => [item.start, item.end]))].sort((a, b) => a - b);
+  let max = 0;
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const mid = (points[i]! + points[i + 1]!) / 2;
+    const surgeons = new Set(
+      intervals.filter((item) => item.start <= mid && mid < item.end).map((item) => item.surgeonId),
+    );
+    max = Math.max(max, surgeons.size);
+  }
+  return max;
 }
 
 function result(level: LiteEfficiencyLevel, reason: string, overridden = false): LiteEfficiencyResult {
@@ -67,8 +107,15 @@ export function evaluateSlotEfficiency(input: {
     shiftCases.map((item) => item.resourceId).filter((resourceId) => resourceId === "Q1" || resourceId === "Q2" || resourceId === "Q3"),
   );
   const thisRoomOpen = slotCases.length > 0;
-  const surgeons = new Set(shiftCases.map((item) => item.surgeonId));
-  if (candidate?.surgeonId) surgeons.add(candidate.surgeonId);
+  const openRoomCount = openOperatingRooms(input.capacity, input.date, input.shift);
+  const candidatePlacement = candidate?.surgeonId
+    ? {
+        surgeonId: candidate.surgeonId,
+        startMinute: nextSequentialStart(slotCases),
+        durationMinutes: duration,
+      }
+    : null;
+  const simultaneousSurgeons = maxSimultaneousSurgeons(shiftCases, candidatePlacement);
 
   if (rule?.mode === "closed" || available <= 0) {
     return result("bloqueado", rule?.reason || "Turno o quirófano cerrado por control de capacidad.");
@@ -90,8 +137,11 @@ export function evaluateSlotEfficiency(input: {
   if (candidate && duration > 0 && (duration > remaining || used + duration > shiftTotalMinutes(input.shift))) {
     return result("evitar", "El caso exigiría LIVO, horas extra o prolongación del turno.");
   }
-  if (surgeons.size >= SIMULTANEOUS_SURGEON_LIMIT && candidate?.surgeonId && !shiftCases.some((item) => item.surgeonId === candidate.surgeonId)) {
-    return result("evitar", "Se acercaría o superaría el límite de 3 cirujanos simultáneos en el turno.");
+  if (simultaneousSurgeons > openRoomCount) {
+    return result(
+      "bloqueado",
+      `Habría ${simultaneousSurgeons} cirujanos operando a la vez y solo hay ${openRoomCount} quirófano(s) abierto(s). Más de 3 cirujanos en el turno sí caben si operan de forma secuencial.`,
+    );
   }
 
   if (

@@ -166,3 +166,82 @@ test("seed cases include specialty for efficiency rules", () => {
   const state = createLiteSeed(new Date("2026-12-23T10:00:00"));
   assert.ok(state.cases.every((item: LiteCase) => !!item.specialty));
 });
+
+function sequentialCase(base: LiteCase, index: number, surgeonId: string): LiteCase {
+  return {
+    ...base,
+    id: `lite-seq-${index}`,
+    demoCode: `HC-LITE-DEMO-90${index}`,
+    surgeonId,
+    surgeonName: `Cirujano Demo ${index}`,
+    surgeonInitials: `S.${index}.`,
+    startMinute: index * 50,
+    durationMinutes: 45,
+    specialty: "general",
+    cancelled: false,
+  };
+}
+
+test("four sequential surgeons in the same shift are allowed", () => {
+  const state = createLiteSeed(new Date("2026-12-23T10:00:00"));
+  const date = state.cases[0]!.date;
+  const template = state.cases[0]!;
+  const sequential = [0, 1, 2].map((index) =>
+    sequentialCase({ ...template, date, resourceId: "Q1", shift: "afternoon" }, index, `lite-cir-seq-${index}`),
+  );
+  const result = evaluateSlotEfficiency({
+    date,
+    resourceId: "Q1",
+    shift: "afternoon",
+    cases: sequential,
+    capacity: [],
+    candidate: {
+      durationMinutes: 45,
+      funder: "privado",
+      specialty: "general",
+      surgeonId: "lite-cir-seq-3",
+    },
+  });
+  assert.notEqual(result.level, "bloqueado");
+  assert.notEqual(result.level, "evitar");
+  assert.match(result.reason, /Compactación|Hueco válido|Turno ya abierto/);
+});
+
+test("more simultaneous surgeons than open theatres is blocked", () => {
+  const state = createLiteSeed(new Date("2026-12-23T10:00:00"));
+  const date = state.cases[0]!.date;
+  const template = state.cases[0]!;
+  const overlapping = (["Q1", "Q2"] as const).map((resourceId, index) => ({
+    ...sequentialCase({ ...template, date, resourceId, shift: "afternoon" }, 0, `lite-cir-par-${index}`),
+    id: `lite-par-${resourceId}`,
+    resourceId,
+    startMinute: 0,
+    durationMinutes: 60,
+  }));
+  const result = evaluateSlotEfficiency({
+    date,
+    resourceId: "Endoscopias",
+    shift: "afternoon",
+    cases: overlapping,
+    capacity: [
+      {
+        id: "close-q3",
+        date,
+        resourceId: "Q3",
+        shift: "afternoon",
+        mode: "closed",
+        availableMinutes: 0,
+        reasonCategory: "falta_anestesista",
+        reason: "Q3 cerrado demo",
+      },
+    ],
+    candidate: {
+      durationMinutes: 40,
+      funder: "privado",
+      specialty: "general",
+      surgeonId: "lite-cir-par-2",
+    },
+  });
+  assert.equal(result.level, "bloqueado");
+  assert.match(result.reason, /a la vez/);
+});

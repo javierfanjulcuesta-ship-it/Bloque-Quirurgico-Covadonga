@@ -82,8 +82,10 @@ El color se pinta **solo en la cabecera o borde del turno/quirófano**, nunca so
 | --- | --- | --- |
 | Recomendado (Prioritario) | Verde / turquesa | Compactar un caso corto en un quirófano ya abierto; turno solo de Oftalmología (Q2 Oftalmología / Q1 Bian); turno abierto con minutos suficientes sin LIVO |
 | Disponible | Azul grisáceo | Hueco válido sin prioridad ni penalización, también viernes tarde o turno casi vacío si el caso es > 120 min o privado, o si ya hay un procedimiento largo |
-| Evitar (Revisar con Gestor) | Ámbar | Viernes tarde o turno casi vacío con caso ≤ 120 min de mutua/aseguradora; abrir un segundo/tercer quirófano solo para un caso corto; LIVO, prolongación o acercarse a 3 cirujanos simultáneos |
-| Bloqueado (No ofertar) | Gris oscuro | Cierre, límite de capacidad o conflicto insalvable |
+| Evitar (Revisar con Gestor) | Ámbar | Viernes tarde o turno casi vacío con caso ≤ 120 min de mutua/aseguradora; abrir un segundo/tercer quirófano solo para un caso corto; LIVO o prolongación |
+| Bloqueado (No ofertar) | Gris oscuro | Cierre, límite de capacidad o más cirujanos simultáneos que quirófanos abiertos |
+
+Puede haber **más de 3 cirujanos distintos en el mismo turno** si sus procedimientos se encadenan de forma secuencial. Lo imposible es que operen **a la vez** más cirujanos que quirófanos abiertos (Q1, Q2, Q3, o menos si el Gestor cerró alguna sala).
 
 Al simular duración, financiador y especialidad, el semáforo se recalcula en tiempo real. El Gestor / Anestesia puede forzar Recomendado o Evitar con un motivo auditado, sin saltarse un cierre.
 
