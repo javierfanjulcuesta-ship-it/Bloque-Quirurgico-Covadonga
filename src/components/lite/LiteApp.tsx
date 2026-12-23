@@ -2,6 +2,8 @@
 
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { isLiteDemoEnabled } from "@/lib/lite/access";
+import { WeekPicker } from "@/components/lite/WeekPicker";
+import { toISODate } from "@/lib/utils";
 import { bookLiteAppointment, cancelLiteAppointment, markLiteTableSent, toggleLiteShift, updateLiteAppointment } from "@/lib/lite/booking";
 import { casesInSlot, findCapacityRule, nextFreeStartMinute, slotAvailableMinutes, slotVisualStatus } from "@/lib/lite/calendar";
 import {
@@ -14,7 +16,8 @@ import {
   canManageCapacity,
   canOperateReservations,
 } from "@/lib/lite/constants";
-import { clockFromShiftOffset, formatLiteDate, liteNextWeekStart, liteWeekDates, liteWeekStart, shiftOffsetFromClock } from "@/lib/lite/dates";
+import { clockFromShiftOffset, formatLiteDate, liteWeekDates, liteWeekStart, shiftOffsetFromClock } from "@/lib/lite/dates";
+import { parseIsoDate } from "@/lib/lite/weekPicker";
 import { efficiencyToneClass, evaluateSlotEfficiency } from "@/lib/lite/efficiency";
 import { projectCalendarForRole, projectedCasesInSlot } from "@/lib/lite/projection";
 import { loadLiteState, resetLiteState, saveLiteState } from "@/lib/lite/store";
@@ -33,7 +36,7 @@ export function LiteApp({ liteEnabled = isLiteDemoEnabled() }: { liteEnabled?: b
   const isClient = useSyncExternalStore(subscribeNoop, () => true, () => false);
   const [state, setState] = useState<LiteState | null>(null);
   const [actor, setActor] = useState<LiteActor>(LITE_ACTORS[0]!);
-  const [weekMode, setWeekMode] = useState<"current" | "next">("current");
+  const [weekStart, setWeekStart] = useState(() => toISODate(liteWeekStart(new Date())));
   const [selected, setSelected] = useState<LiteSlotSelection | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
@@ -47,10 +50,7 @@ export function LiteApp({ liteEnabled = isLiteDemoEnabled() }: { liteEnabled?: b
     setState(next);
   };
 
-  const weekDates = useMemo(() => {
-    const start = weekMode === "current" ? liteWeekStart(new Date()) : liteNextWeekStart(new Date());
-    return liteWeekDates(start);
-  }, [weekMode]);
+  const weekDates = useMemo(() => liteWeekDates(parseIsoDate(weekStart)), [weekStart]);
 
   const projection = useMemo(() => (state ? projectCalendarForRole(state, actor) : null), [state, actor]);
   const surgeonMode = actor.role === "cirujano";
@@ -128,10 +128,15 @@ export function LiteApp({ liteEnabled = isLiteDemoEnabled() }: { liteEnabled?: b
                 ))}
               </select>
             )}
-            <div className="flex gap-1">
-              <button type="button" onClick={() => setWeekMode("current")} className={`rounded px-2 py-1.5 text-sm ${weekMode === "current" ? "bg-[var(--ribera-navy)] text-white" : "border bg-white"}`}>Semana actual</button>
-              <button type="button" onClick={() => setWeekMode("next")} className={`rounded px-2 py-1.5 text-sm ${weekMode === "next" ? "bg-[var(--ribera-navy)] text-white" : "border bg-white"}`}>Semana siguiente</button>
-            </div>
+            <WeekPicker
+              weekStart={weekStart}
+              onChange={(next) => {
+                setWeekStart(next);
+                setSelected(null);
+                setModalOpen(false);
+                setEditingId(null);
+              }}
+            />
             <button
               type="button"
               className="rounded border border-slate-300 bg-white px-2 py-1.5 text-sm text-slate-600"

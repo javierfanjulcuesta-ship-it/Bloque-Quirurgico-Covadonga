@@ -21,3 +21,4 @@ export * from "./efficiency";
 export * from "./postClose";
 export * from "./prp";
 export * from "./booking";
+export * from "./weekPicker";

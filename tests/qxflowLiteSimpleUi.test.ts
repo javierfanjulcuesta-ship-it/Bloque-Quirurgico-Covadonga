@@ -26,6 +26,7 @@ test("simplified lite UI asks only surgeon, time and table status", () => {
   assert.equal(source.includes("PRP"), false);
   assert.equal(source.includes("EKON"), false);
   assert.equal(source.includes("Cierre jueves"), false);
+  assert.match(source, /WeekPicker/);
 });
 
 test("administrative can reserve time, mark table sent and delete", () => {
