@@ -89,6 +89,10 @@ Puede haber **más de 3 cirujanos distintos en el mismo turno** si sus procedimi
 
 Al simular duración, financiador y especialidad, el semáforo se recalcula en tiempo real. El Gestor / Anestesia puede forzar Recomendado o Evitar con un motivo auditado, sin saltarse un cierre.
 
+El umbral de **turno casi vacío** es explícito: **menos de 90 minutos ocupados** o **menos del 25 % de ocupación** del turno. Ese umbral aparece en el tooltip.
+
+En un turno donde **solo hay Oftalmología en Q2** (2 TCAE y 0 enfermeras de quirófano), esa enfermería **no cuenta** como dotación de enfermería para Q1/Q3.
+
 ## 5. Control de capacidad
 
 Gestor y Gestor Anestesista pueden, desde el cuadro de mandos Lite:
@@ -126,6 +130,15 @@ El jueves se revisa la **semana siguiente**:
 - vista previa de correo **individual por cirujano**, solo con sus pacientes de esa semana e identificados por **iniciales**
 
 Los correos de la demo son previsualizaciones locales. No se envían a buzones reales.
+
+## 6.1. Controles operativos de consolidación
+
+1. **Reserva provisional con pacientes vinculados.** Si caduca y ya hay pacientes vinculados, **nunca** se libera sola. Queda **Caducada · Revisión Gestor** para una decisión manual auditada.
+2. **Autorización con vigencia.** Cada caso guarda referencia, fecha de vigencia/caducidad y sesiones autorizadas. Si cambia la fecha, el procedimiento o el financiador, se marca `requiresRevalidation = true` y el cierre del jueves lo avisa.
+3. **Preoperatorio en 6 estados:** `sin_citar`, `citado`, `pendiente_pruebas`, `apto`, `no_apto`, `exento_documentado` (con motivo/protocolo). Solo `apto` o `exento_documentado` desbloquean el check del jueves.
+4. **Cambios post-cierre.** Con la semana cerrada no hay edición silenciosa. Se registra **«Registrar solicitud de cambio post-cierre»** (motivo, impacto, aprobación del Gestor), se conserva el parte anterior (v1 → v2) y se recalcula la lista de avisos a afectados.
+5. **Deduplicación / concurrencia / EKON.** El caso mantiene ID estable y versión. Ante identidad ambigua o `resultado_incierto` hace falta conciliación humana; no se duplican altas.
+6. **Semáforo.** El umbral de turno casi vacío y la dotación aislada de Oftalmología en Q2 quedan documentados en el apartado 4.1.
 
 ## 7. Trazabilidad
 
@@ -259,6 +272,32 @@ La IA de EKON trabaja bajo validación humana. Un envío del documento no equiva
 ### 8.7. Resumen Markdown
 
 Además del JSON, QxFlow genera un resumen en Markdown/texto con el mismo contenido, pensado para revisión por Gerencia, Desarrollo Informático o el administrativo antes del envío.
+
+## 8.8. Series PRP en el puente EKON
+
+Una serie PRP genera **1 referencia de serie** (un `CENSAR` del paciente ficticio) y **N eventos `CITAR` idempotentes**, uno por sesión, con `serie_id` y `sesion_num/total`. No se duplica el paciente ni se crean N historias clínicas.
+
+## 8.9. Módulo PRP · UCC
+
+La pestaña **PRP · UCC** programa series multisesión en la Unidad de Cirugía / cuidados ambulatorios, independiente de Q1–Q3.
+
+- Horario propio L–V mañana/tarde, 2 puestos simultáneos y 30 min por sesión, editables.
+- Una solicitud crea una **Serie PRP** (`serie_id`, paciente ficticio, prescriptor, indicación). El número de sesiones y el intervalo **dependen del cirujano/prescriptor** y son siempre editables. El valor visual por defecto es 3 sesiones / 14 días, marcado como **según pauta del cirujano**. Ventana ±2 días.
+- **Proponer serie automática** busca huecos libres y vincula las citas (`1/3`, `2/3`, `3/3`).
+- Si se mueve la sesión 1, se propone reprogramar las futuras según el intervalo, **sin mover solas** las citas ya comunicadas. Las realizadas no cambian.
+- Si se anula la sesión 2, no se marca el tratamiento como completo: queda **Pendiente decisión del prescriptor (recuperar / adaptar / suspender)** y **no se devuelve el bono** sin validación administrativa.
+- Financiación: mutua y aseguradora autorizan el **bono completo** por defecto. La autorización por sesión queda como opción secundaria.
+- Preoperatorio: PRP con **anestesia local sin anestesista** queda `exento_documentado` («Local sin anestesista · exento de preanestesia»). Solo exige preoperatorio si se marca sedación/anestesia.
+- Privacidad: Administración y Gestor ven todas las series. En modo Cirujano solo ve las propias; los puestos ajenos aparecen como **Ocupado**.
+
+### Capacidad de UCC y desborde a Sala de Endoscopias
+
+La disponibilidad de la UCC depende de la carga de pacientes que entran y salen de Q1–Q3 en ese mismo turno.
+
+Regla de Covadonga:
+
+- Si en ese turno hay **más de 3 pacientes** en tránsito en Q1–Q3 **y la sala de Endoscopias no está abierta/ocupada**, el sistema propone realizar el PRP en Endoscopias, con el aviso **«Desborde a Sala de Endoscopias · libre este turno»**.
+- Si Endoscopias **sí está ocupada** y hay más de 3 pacientes en tránsito, la UCC se marca saturada, se evita ese turno y se propone el siguiente turno viable.
 
 ## 9. Escenarios adversos de la demo
 

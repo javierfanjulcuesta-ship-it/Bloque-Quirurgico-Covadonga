@@ -30,7 +30,7 @@ function operationsForCase(item: LiteCase, batchId: string, actor: LiteActor): L
   const ops: LiteEkonOperation[] = [];
   if (!item.censused) ops.push("CENSAR");
   else ops.push("MODIFICAR");
-  if (item.preop === "pendiente" || item.preop === "citado") ops.push("CITAR");
+  if (item.preop === "sin_citar" || item.preop === "citado" || item.preop === "pendiente_pruebas") ops.push("CITAR");
 
   return ops.map((operation) => ({
     caseId: item.id,

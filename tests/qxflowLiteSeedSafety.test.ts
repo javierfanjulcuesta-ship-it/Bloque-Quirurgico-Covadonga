@@ -34,4 +34,7 @@ test("lite documentation states fictitious data and EKON human validation", () =
   assert.match(docs, /Cirujano \(fase futura/);
   assert.match(docs, /Semáforo de eficiencia operativa/);
   assert.match(docs, /más de 3 cirujanos distintos/);
+  assert.match(docs, /Caducada · Revisión Gestor/);
+  assert.match(docs, /PRP · UCC/);
+  assert.match(docs, /Desborde a Sala de Endoscopias/);
 });

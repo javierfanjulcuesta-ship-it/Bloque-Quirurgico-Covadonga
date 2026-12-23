@@ -39,12 +39,14 @@ export function nextWeekCases(state: LiteState, now = new Date()): LiteCase[] {
 
 export function buildThursdayChecklist(state: LiteState, now = new Date()): LiteThursdayChecklistItem[] {
   return nextWeekCases(state, now).map((item) => {
-    const preopOk = item.preop === "apto" || item.preop === "citado";
-    const financingOk = item.authorization === "aprobada";
+    const preopOk = item.preop === "apto" || item.preop === "exento_documentado";
+    const financingOk = item.authorization === "aprobada" && !item.requiresRevalidation;
     const callPending = item.callStatus !== "confirmada";
     const blockers: string[] = [];
-    if (!financingOk) blockers.push("Financiación/autorización pendiente o denegada");
-    if (item.preop === "pendiente") blockers.push("Preoperatorio sin cita");
+    if (!financingOk) blockers.push("Financiación/autorización pendiente, caducada o por revalidar");
+    if (item.requiresRevalidation) blockers.push("Requiere revalidación antes del cierre del jueves");
+    if (item.preop === "sin_citar") blockers.push("Preoperatorio sin citar");
+    if (item.preop === "citado" || item.preop === "pendiente_pruebas") blockers.push("Preoperatorio aún no apto");
     if (item.preop === "no_apto") blockers.push("Preoperatorio no apto");
     if (callPending) blockers.push("Llamada de confirmación pendiente");
     if (effectiveCaseStatus(item) === "incidencia") blockers.push(item.incidentReason || "Incidencia bloqueante");
@@ -62,7 +64,7 @@ export function buildThursdayChecklist(state: LiteState, now = new Date()): Lite
       financingOk,
       callPending,
       arrivalTime: item.arrivalTime || clockFromShiftOffset(item.shift, item.startMinute),
-      ready: confirmable.ok && !callPending && financingOk && item.preop === "apto",
+      ready: confirmable.ok && !callPending && financingOk && preopOk,
       blockers,
     };
   });

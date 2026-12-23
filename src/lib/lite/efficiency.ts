@@ -13,7 +13,8 @@ import type {
 } from "./types";
 
 const SHORT_CASE_MAX = 120;
-const NEARLY_EMPTY_MINUTES = 60;
+export const NEARLY_EMPTY_MINUTES = 90;
+export const NEARLY_EMPTY_RATIO = 0.25;
 const OR_IDS: LiteResourceId[] = ["Q1", "Q2", "Q3"];
 
 const LEVEL_LABEL: Record<LiteEfficiencyLevel, { label: string; shortLabel: string }> = {
@@ -100,7 +101,8 @@ export function evaluateSlotEfficiency(input: {
   const privateCase = candidate?.funder === "privado";
   const longAlready = shiftCases.some((item) => item.durationMinutes > SHORT_CASE_MAX);
   const shiftOccupied = occupiedMinutes(shiftCases);
-  const nearlyEmpty = shiftOccupied < NEARLY_EMPTY_MINUTES;
+  const shiftCapacity = shiftTotalMinutes(input.shift);
+  const nearlyEmpty = shiftOccupied < NEARLY_EMPTY_MINUTES || (shiftCapacity > 0 && shiftOccupied / shiftCapacity < NEARLY_EMPTY_RATIO);
   const fridayAfternoon = isFridayAfternoon(input.date, input.shift);
   const onlyOphthalmology = shiftCases.length > 0 && shiftCases.every((item) => item.specialty === "oftalmologia");
   const openRooms = new Set(
@@ -167,7 +169,7 @@ export function evaluateSlotEfficiency(input: {
       "evitar",
       fridayAfternoon
         ? "Viernes por la tarde sin procedimiento largo ya programado, con caso ≤ 120 min de mutua/aseguradora."
-        : "Turno casi vacío para un caso ≤ 120 min que no es privado.",
+        : "Turno casi vacío (<90 min ocupados o <25 % de ocupación) para un caso ≤ 120 min que no es privado.",
     );
   }
   if (!candidate && fridayAfternoon && !longAlready) {
@@ -178,7 +180,7 @@ export function evaluateSlotEfficiency(input: {
     return result("recomendado", "Compactación: encadenar un caso corto detrás de otros en el mismo quirófano ya abierto.");
   }
   if (onlyOphthalmology && (input.resourceId === "Q2" || input.resourceId === "Q1" || candidate?.specialty === "oftalmologia")) {
-    return result("recomendado", "Turno solo de Oftalmología: el bloque ya está abierto (Q2 Oftalmología / Q1 Bian).");
+    return result("recomendado", "Turno solo de Oftalmología en Q2 (2 TCAE, 0 enfermeras Qx): su enfermería no cuenta como dotación de enfermería para Q1/Q3.");
   }
   if (candidate?.specialty === "oftalmologia" && input.resourceId === "Q2" && remaining >= (duration || 1)) {
     return result("recomendado", "Q2 reservado a Oftalmología con el bloque del turno aprovechable.");

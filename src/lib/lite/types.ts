@@ -20,7 +20,7 @@ export type LiteFunder = "privado" | "mutua" | "aseguradora";
 export type LiteSpecialty = "general" | "oftalmologia" | "digestivo" | "traumatologia";
 export type LiteEfficiencyLevel = "recomendado" | "disponible" | "evitar" | "bloqueado";
 export type LiteAuthorization = "pendiente" | "aprobada" | "denegada";
-export type LitePreopStatus = "pendiente" | "citado" | "apto" | "no_apto";
+export type LitePreopStatus = "sin_citar" | "citado" | "pendiente_pruebas" | "apto" | "no_apto" | "exento_documentado";
 export type LiteCallStatus = "pendiente" | "confirmada" | "no_localizado";
 export type LiteEkonBridgeStatus = "pendiente_documento" | "documento_enviado_ia_ekon" | "confirmado_ekon";
 export type LiteEkonOperation = "CENSAR" | "MODIFICAR" | "CITAR";
@@ -79,8 +79,14 @@ export interface LiteCase {
   status: LiteCaseStatus;
   funder: LiteFunder;
   authorization: LiteAuthorization;
+  authorizationRef: string;
+  authorizationValidUntil: string;
+  authorizedSessions: number;
   preop: LitePreopStatus;
+  preopExemptionReason?: string;
   preopAppointmentAt?: string;
+  patientsLinked: boolean;
+  expiryReview?: "caducada_revision_gestor";
   callStatus: LiteCallStatus;
   arrivalTime?: string;
   phoneDemo: string;
@@ -118,7 +124,7 @@ export interface LiteAuditEvent {
   actorName: string;
   actorRole: LiteRole;
   action: LiteAuditAction;
-  entityType: "caso" | "capacidad" | "solicitud" | "propuesta_ia" | "puente_ekon" | "cierre" | "concurrencia" | "caducidad" | "eficiencia";
+  entityType: "caso" | "capacidad" | "solicitud" | "propuesta_ia" | "puente_ekon" | "cierre" | "concurrencia" | "caducidad" | "eficiencia" | "postcierre" | "prp";
   entityId: string;
   previousValue: string;
   newValue: string;
@@ -141,7 +147,11 @@ export type LiteAuditAction =
   | "bloqueo_concurrencia"
   | "conciliacion_ekon"
   | "cambio_postcierre"
-  | "override_eficiencia";
+  | "override_eficiencia"
+  | "revision_caducidad"
+  | "solicitud_postcierre"
+  | "aprobacion_postcierre"
+  | "serie_prp";
 
 export interface LiteAvailabilityRequest {
   id: string;
@@ -249,6 +259,91 @@ export interface LiteState {
   ekonOperations: LiteEkonOperationRecord[];
   lastScenarioNotice: string;
   efficiencyOverrides: LiteEfficiencyOverride[];
+  closedWeeks: string[];
+  postCloseRequests: LitePostCloseRequest[];
+  scheduleVersions: LiteScheduleVersion[];
+  affectedNotices: LiteAffectedNotice[];
+  uccConfig: LiteUccConfig;
+  prpSeries: LitePrpSeries[];
+  prpSessions: LitePrpSession[];
+}
+
+export interface LitePostCloseRequest {
+  id: string;
+  weekStart: string;
+  caseId: string;
+  reason: string;
+  impact: string;
+  status: "pendiente_gestor" | "aprobada" | "rechazada";
+  previousVersion: number;
+  proposedPatch: Partial<Pick<LiteCase, "date" | "procedure" | "funder" | "shift" | "resourceId">>;
+}
+
+export interface LiteScheduleVersion {
+  weekStart: string;
+  version: number;
+  closedAt: string;
+  caseSnapshots: Array<Pick<LiteCase, "id" | "demoCode" | "date" | "procedure" | "funder" | "shift" | "resourceId" | "version">>;
+}
+
+export interface LiteAffectedNotice {
+  id: string;
+  weekStart: string;
+  audience: string;
+  message: string;
+}
+
+export interface LiteUccConfig {
+  simultaneousSlots: number;
+  sessionMinutes: number;
+  morningStart: string;
+  morningEnd: string;
+  afternoonStart: string;
+  afternoonEnd: string;
+}
+
+export type LitePrpFunding = "bono_completo" | "autorizacion_por_sesion";
+export type LitePrpSessionStatus = "propuesta" | "comunicada" | "realizada" | "anulada";
+export type LitePrpSeriesStatus = "propuesta" | "activa" | "pendiente_prescriptor" | "completa" | "suspendida";
+
+export type LitePrpLocation = "UCC" | "Endoscopias";
+
+export interface LitePrpSeries {
+  serieId: string;
+  demoCode: string;
+  initials: string;
+  prescriberId: string;
+  prescriberName: string;
+  indication: string;
+  numSesiones: number;
+  intervaloDias: number;
+  ventanaDias: number;
+  durationMinutes: number;
+  funder: LiteFunder;
+  funding: LitePrpFunding;
+  voucherUnitsRemaining: number;
+  requiresSedation: boolean;
+  cadenceNote: string;
+  preop: LitePreopStatus;
+  preopExemptionReason?: string;
+  status: LitePrpSeriesStatus;
+  incident?: "pendiente_decision_prescriptor";
+}
+
+export interface LitePrpSession {
+  id: string;
+  serieId: string;
+  sessionNum: number;
+  sessionTotal: number;
+  date: string;
+  shift: LiteShift;
+  startMinute: number;
+  durationMinutes: number;
+  slotIndex: number;
+  location: LitePrpLocation;
+  overflowNotice?: string;
+  status: LitePrpSessionStatus;
+  communicated: boolean;
 }
 
 export interface LiteMinuteSummary {

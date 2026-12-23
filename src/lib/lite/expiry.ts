@@ -7,11 +7,12 @@ export function provisionalDeadline(item: LiteCase, ttlHours: number): Date {
 }
 
 export function expiryPhaseForCase(item: LiteCase, state: LiteState, now = liteNow(state)): LiteExpiryPhase | null {
-  if (item.cancelled || item.tableReceived || item.status !== "provisional") return null;
-  if (item.circuitStep !== "reserva_provisional" && item.circuitStep !== "solicitud_disponibilidad") {
-    if (item.tableReceived) return null;
+  if (item.cancelled || item.expiryReview === "caducada_revision_gestor") return null;
+  if (item.status !== "provisional") return null;
+  if (!item.patientsLinked && item.tableReceived) return null;
+  if (!item.patientsLinked && item.circuitStep !== "reserva_provisional" && item.circuitStep !== "solicitud_disponibilidad") {
+    return null;
   }
-  if (item.tableReceived) return null;
   const deadline = provisionalDeadline(item, state.provisionalTtlHours).getTime();
   const warningAt = deadline - state.expiryWarningHours * 3_600_000;
   if (now.getTime() >= deadline) return "caducada";
@@ -22,7 +23,6 @@ export function expiryPhaseForCase(item: LiteCase, state: LiteState, now = liteN
 export function listExpiryAlerts(state: LiteState, now = liteNow(state)): Array<{ caseId: string; demoCode: string; phase: Exclude<LiteExpiryPhase, "vigente">; deadlineIso: string }> {
   const alerts: Array<{ caseId: string; demoCode: string; phase: Exclude<LiteExpiryPhase, "vigente">; deadlineIso: string }> = [];
   for (const item of state.cases) {
-    if (item.cancelled || item.tableReceived || item.status !== "provisional") continue;
     const phase = expiryPhaseForCase(item, state, now);
     if (!phase || phase === "vigente") continue;
     alerts.push({
@@ -71,32 +71,81 @@ export function releaseExpiredProvisionals(
     };
   }
 
-  const cases = state.cases.map((item) =>
-    expired.some((candidate) => candidate.id === item.id)
-      ? { ...item, cancelled: true, status: "provisional" as const }
-      : item,
-  );
-  return {
-    state: appendLiteAudit(
-      { ...state, cases },
-      actor,
-      {
-        action: "liberacion",
-        entityType: "caducidad",
-        entityId: expired.map((item) => item.id).join(","),
-        previousValue: "provisional vigente",
-        newValue: "liberada por caducidad",
-        reason: "Caducidad de reserva provisional: no llegó la tabla multipaciente en el plazo configurado.",
-      },
-      now,
-    ),
-  };
+  const linked = expired.filter((item) => item.patientsLinked || item.tableReceived);
+  const releasable = expired.filter((item) => !item.patientsLinked && !item.tableReceived);
+  const cases = state.cases.map((item) => {
+    if (linked.some((candidate) => candidate.id === item.id)) {
+      return { ...item, expiryReview: "caducada_revision_gestor" as const, status: "incidencia" as const, incidentReason: "Caducada · Revisión Gestor" };
+    }
+    if (releasable.some((candidate) => candidate.id === item.id)) {
+      return { ...item, cancelled: true, status: "provisional" as const };
+    }
+    return item;
+  });
+  let next = { ...state, cases };
+  if (linked.length > 0) {
+    next = appendLiteAudit(next, actor, {
+      action: "revision_caducidad",
+      entityType: "caducidad",
+      entityId: linked.map((item) => item.id).join(","),
+      previousValue: "provisional con pacientes vinculados",
+      newValue: "Caducada · Revisión Gestor",
+      reason: "La reserva provisional caducó con pacientes vinculados: no se libera automáticamente.",
+    }, now);
+  }
+  if (releasable.length > 0) {
+    next = appendLiteAudit(next, actor, {
+      action: "liberacion",
+      entityType: "caducidad",
+      entityId: releasable.map((item) => item.id).join(","),
+      previousValue: "provisional vigente",
+      newValue: "liberada por caducidad",
+      reason: "Caducidad de reserva provisional: no llegó la tabla multipaciente en el plazo configurado.",
+    }, now);
+  }
+  return { state: next };
 }
 
 export function markTableReceived(state: LiteState, caseId: string): LiteState {
   return {
     ...state,
-    cases: state.cases.map((item) => (item.id === caseId ? { ...item, tableReceived: true } : item)),
+    cases: state.cases.map((item) => (item.id === caseId ? { ...item, tableReceived: true, patientsLinked: true } : item)),
+  };
+}
+
+export function resolveExpiredLinkedReservation(
+  state: LiteState,
+  actor: LiteActor,
+  caseId: string,
+  decision: "mantener" | "liberar",
+  reason: string,
+  now = liteNow(state),
+): { state: LiteState; error?: string } {
+  if (actor.role !== "gestor" && actor.role !== "gestor-anestesista") {
+    return { state, error: "Solo el Gestor puede resolver una reserva Caducada · Revisión Gestor." };
+  }
+  if (!reason.trim()) return { state, error: "Indique el motivo de la decisión manual." };
+  const current = state.cases.find((item) => item.id === caseId);
+  if (!current || current.expiryReview !== "caducada_revision_gestor") {
+    return { state, error: "Esa reserva no está pendiente de revisión del Gestor." };
+  }
+  const updated = decision === "liberar"
+    ? { ...current, cancelled: true, expiryReview: undefined, incidentReason: undefined }
+    : { ...current, status: "provisional" as const, expiryReview: undefined, incidentReason: undefined, reservedAt: now.toISOString() };
+  return {
+    state: appendLiteAudit(
+      { ...state, cases: state.cases.map((item) => (item.id === caseId ? updated : item)) },
+      actor,
+      {
+        action: "revision_caducidad",
+        entityType: "caducidad",
+        entityId: caseId,
+        previousValue: "Caducada · Revisión Gestor",
+        newValue: decision === "liberar" ? "liberada por decisión del Gestor" : "mantenida por decisión del Gestor",
+        reason: reason.trim(),
+      },
+      now,
+    ),
   };
 }
 

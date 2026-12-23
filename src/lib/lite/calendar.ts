@@ -40,7 +40,7 @@ export function casesInSlot(
 export function effectiveCaseStatus(item: LiteCase): LiteCaseStatus {
   if (item.status === "incidencia") return "incidencia";
   if (item.authorization !== "aprobada") return "provisional";
-  if (item.preop !== "apto" && item.preop !== "citado") return "provisional";
+  if (item.preop !== "apto" && item.preop !== "exento_documentado") return "provisional";
   if (item.status === "confirmado" && item.authorization === "aprobada") return "confirmado";
   return item.status === "confirmado" ? "provisional" : item.status;
 }
@@ -52,8 +52,15 @@ export function canMarkConfirmed(item: LiteCase): { ok: boolean; reason?: string
     return { ok: false, reason: "La financiación/autorización sigue pendiente o denegada." };
   }
   if (item.preop === "no_apto") return { ok: false, reason: "El preoperatorio figura como no apto." };
-  if (item.preop === "pendiente") return { ok: false, reason: "Falta la citación o el resultado del preoperatorio." };
+  if (item.preop !== "apto" && item.preop !== "exento_documentado") {
+    return { ok: false, reason: "El preoperatorio debe estar apto o exento documentado." };
+  }
+  if (item.requiresRevalidation) return { ok: false, reason: "La autorización requiere revalidación." };
   return { ok: true };
+}
+
+export function preopUnlocksThursday(preop: LiteCase["preop"]): boolean {
+  return preop === "apto" || preop === "exento_documentado";
 }
 
 export function findCapacityRule(

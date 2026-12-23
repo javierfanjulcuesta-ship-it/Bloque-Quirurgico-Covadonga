@@ -7,7 +7,7 @@ function surgeon(id: string) {
 }
 
 function demoCase(
-  partial: Omit<LiteCase, "phoneDemo" | "cancelled" | "censused" | "surgeonName" | "surgeonInitials" | "reservedAt" | "tableReceived" | "expiryWarned" | "requiresRevalidation" | "version" | "specialty"> & {
+  partial: Omit<LiteCase, "phoneDemo" | "cancelled" | "censused" | "surgeonName" | "surgeonInitials" | "reservedAt" | "tableReceived" | "expiryWarned" | "requiresRevalidation" | "version" | "specialty" | "authorizationRef" | "authorizationValidUntil" | "authorizedSessions" | "patientsLinked"> & {
     surgeonId: string;
     reservedAt?: string;
     tableReceived?: boolean;
@@ -29,6 +29,10 @@ function demoCase(
     requiresRevalidation: false,
     version: 1,
     specialty: partial.specialty ?? (partial.resourceId === "Q2" ? "oftalmologia" : "general"),
+    authorizationRef: partial.authorization === "aprobada" ? `AUTH-DEMO-${partial.demoCode.slice(-3)}` : "",
+    authorizationValidUntil: partial.date,
+    authorizedSessions: 1,
+    patientsLinked: Boolean(partial.demoCode && partial.initials),
   };
 }
 
@@ -59,7 +63,7 @@ export function createLiteSeed(now = new Date()): LiteState {
       status: "provisional",
       funder: "privado",
       authorization: "pendiente",
-      preop: "pendiente",
+      preop: "sin_citar",
       callStatus: "pendiente",
       surgeonId: "lite-cir-norte",
       ekonStatus: "pendiente_documento",
@@ -101,7 +105,7 @@ export function createLiteSeed(now = new Date()): LiteState {
       status: "provisional",
       funder: "mutua",
       authorization: "pendiente",
-      preop: "pendiente",
+      preop: "sin_citar",
       callStatus: "pendiente",
       surgeonId: "lite-cir-sur",
       ekonStatus: "pendiente_documento",
@@ -165,7 +169,7 @@ export function createLiteSeed(now = new Date()): LiteState {
       status: "provisional",
       funder: "privado",
       authorization: "pendiente",
-      preop: "pendiente",
+      preop: "sin_citar",
       callStatus: "pendiente",
       surgeonId: "lite-cir-norte",
       ekonStatus: "pendiente_documento",
@@ -320,6 +324,20 @@ export function createLiteSeed(now = new Date()): LiteState {
     ekonOperations: [],
     lastScenarioNotice: "",
     efficiencyOverrides: [],
+    closedWeeks: [],
+    postCloseRequests: [],
+    scheduleVersions: [],
+    affectedNotices: [],
+    uccConfig: {
+      simultaneousSlots: 2,
+      sessionMinutes: 30,
+      morningStart: "08:00",
+      morningEnd: "14:30",
+      afternoonStart: "15:00",
+      afternoonEnd: "20:00",
+    },
+    prpSeries: [],
+    prpSessions: [],
   };
 }
 

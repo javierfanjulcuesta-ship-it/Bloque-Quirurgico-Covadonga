@@ -7,6 +7,8 @@ import { acquireSlotHold, releaseSlotHold, slotHoldKey } from "./concurrency";
 import { assertOperationalChange, postCloseAuditReason } from "./operationalClose";
 import { liteNow, operationalPhase, operationalPhaseLabel } from "./clock";
 import { markTableReceived } from "./expiry";
+import { isWeekClosed } from "./postClose";
+import { markCaseChangedForRevalidation } from "./postClose";
 import type {
   LiteActor,
   LiteAuthorization,
@@ -88,6 +90,9 @@ export function createProvisionalReservation(
   if (!canOperateReservations(actor.role)) return { state, error: "Rol no autorizado." };
   const gate = assertOperationalChange(state, actor, input.changeReason, now);
   if (!gate.ok) return { state, error: gate.error };
+  if (isWeekClosed(state, input.date)) {
+    return { state, error: "La semana está cerrada. Use «Registrar solicitud de cambio post-cierre»." };
+  }
 
   const held = acquireSlotHold(state, actor, { date: input.date, resourceId: input.resourceId, shift: input.shift }, now);
   if (held.error) return { state: held.state, error: held.error };
@@ -137,7 +142,11 @@ export function createProvisionalReservation(
     status: "provisional",
     funder: input.funder,
     authorization: "pendiente",
-    preop: "pendiente",
+    authorizationRef: "",
+    authorizationValidUntil: input.date,
+    authorizedSessions: 1,
+    preop: "sin_citar",
+    patientsLinked: true,
     callStatus: "pendiente",
     phoneDemo: "600 000 000",
     surgeonId: surgeon.id,
@@ -314,6 +323,10 @@ export function updateAuthorization(
 ): { state: LiteState; error?: string } {
   const gate = assertOperationalChange(state, actor, changeReason, now);
   if (!gate.ok) return { state, error: gate.error };
+  const currentAuth = state.cases.find((item) => item.id === caseId);
+  if (currentAuth && isWeekClosed(state, currentAuth.date)) {
+    return { state, error: "La semana está cerrada. Use «Registrar solicitud de cambio post-cierre»." };
+  }
   const patched = patchCase(state, caseId, {
     authorization,
     status: authorization === "aprobada" ? state.cases.find((item) => item.id === caseId)?.status ?? "provisional" : "provisional",
@@ -322,7 +335,14 @@ export function updateAuthorization(
   if ("error" in patched) return { state, error: patched.error };
 
   let nextCase = patched.updated;
-  if (authorization === "aprobada" && nextCase.preop === "pendiente") {
+  if (authorization === "aprobada") {
+    nextCase = {
+      ...nextCase,
+      authorizationRef: nextCase.authorizationRef || `AUTH-DEMO-${nextCase.demoCode.slice(-3)}`,
+      authorizationValidUntil: nextCase.date,
+    };
+  }
+  if (authorization === "aprobada" && nextCase.preop === "sin_citar") {
     nextCase = {
       ...nextCase,
       preop: "citado",
@@ -367,12 +387,14 @@ export function updatePreop(
 ): { state: LiteState; error?: string } {
   const current = state.cases.find((item) => item.id === caseId);
   if (!current) return { state, error: "Caso no encontrado." };
-  const status = preop === "no_apto" ? "incidencia" : current.status === "confirmado" && preop !== "apto" ? "provisional" : current.status;
+  const unlocked = preop === "apto" || preop === "exento_documentado";
+  const status = preop === "no_apto" ? "incidencia" : current.status === "confirmado" && !unlocked ? "provisional" : current.status;
   const patched = patchCase(state, caseId, {
     preop,
     status,
+    preopExemptionReason: preop === "exento_documentado" ? current.preopExemptionReason || "Protocolo demo de exención documentada" : current.preopExemptionReason,
     incidentReason: preop === "no_apto" ? "Preoperatorio no apto (demo)" : current.incidentReason,
-    circuitStep: preop === "apto" ? "listo_cierre" : "citacion_preoperatorio",
+    circuitStep: unlocked ? "listo_cierre" : "citacion_preoperatorio",
   });
   if ("error" in patched) return { state, error: patched.error };
   return {
@@ -519,6 +541,39 @@ export function revalidateCaseAfterClose(
         previousValue: "revalidacion_pendiente",
         newValue: "revalidado",
         reason: reason.trim(),
+      },
+      now,
+    ),
+  };
+}
+
+export function updateCaseCoreFields(
+  state: LiteState,
+  actor: LiteActor,
+  caseId: string,
+  patch: Partial<Pick<LiteCase, "date" | "procedure" | "funder">>,
+  now = liteNow(state),
+): { state: LiteState; error?: string } {
+  const current = state.cases.find((item) => item.id === caseId);
+  if (!current) return { state, error: "Caso no encontrado." };
+  if (isWeekClosed(state, current.date)) {
+    return { state, error: "La semana está cerrada. Use «Registrar solicitud de cambio post-cierre»." };
+  }
+  if (typeof (patch as { version?: number }).version === "number" && (patch as { version?: number }).version !== current.version) {
+    return { state, error: "Versión optimista desfasada: recargue el caso antes de guardar." };
+  }
+  const updated = { ...markCaseChangedForRevalidation(current, patch), version: current.version + 1 };
+  return {
+    state: appendLiteAudit(
+      { ...state, cases: state.cases.map((item) => (item.id === caseId ? updated : item)) },
+      actor,
+      {
+        action: "modificacion",
+        entityType: "caso",
+        entityId: caseId,
+        previousValue: `${current.date}|${current.procedure}|${current.funder}`,
+        newValue: `${updated.date}|${updated.procedure}|${updated.funder}`,
+        reason: updated.requiresRevalidation ? "Cambio de fecha, procedimiento o financiador: requiere revalidación." : "Sin cambios relevantes",
       },
       now,
     ),

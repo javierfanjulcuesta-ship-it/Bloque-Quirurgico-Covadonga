@@ -49,6 +49,10 @@ export function formatAuditAction(action: LiteAuditAction): string {
     conciliacion_ekon: "Conciliación EKON",
     cambio_postcierre: "Cambio posterior al cierre operativo",
     override_eficiencia: "Override de eficiencia operativa",
+    revision_caducidad: "Caducada · Revisión Gestor",
+    solicitud_postcierre: "Solicitud de cambio post-cierre",
+    aprobacion_postcierre: "Aprobación de cambio post-cierre",
+    serie_prp: "Serie PRP · UCC",
   };
   return labels[action];
 }

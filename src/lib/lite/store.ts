@@ -22,8 +22,36 @@ function migrateLiteState(state: LiteState): LiteState {
     cases: state.cases.map((item) => ({
       ...item,
       specialty: item.specialty ?? (item.resourceId === "Q2" ? "oftalmologia" : "general"),
+      preop: item.preop === ("pendiente" as typeof item.preop) ? "sin_citar" : item.preop,
+      authorizationRef: item.authorizationRef ?? "",
+      authorizationValidUntil: item.authorizationValidUntil ?? item.date,
+      authorizedSessions: item.authorizedSessions ?? 1,
+      patientsLinked: item.patientsLinked ?? Boolean(item.demoCode && item.initials),
     })),
     efficiencyOverrides: Array.isArray(state.efficiencyOverrides) ? state.efficiencyOverrides : [],
+    closedWeeks: Array.isArray(state.closedWeeks) ? state.closedWeeks : [],
+    postCloseRequests: Array.isArray(state.postCloseRequests) ? state.postCloseRequests : [],
+    scheduleVersions: Array.isArray(state.scheduleVersions) ? state.scheduleVersions : [],
+    affectedNotices: Array.isArray(state.affectedNotices) ? state.affectedNotices : [],
+    uccConfig: state.uccConfig ?? {
+      simultaneousSlots: 2,
+      sessionMinutes: 30,
+      morningStart: "08:00",
+      morningEnd: "14:30",
+      afternoonStart: "15:00",
+      afternoonEnd: "20:00",
+    },
+    prpSeries: Array.isArray(state.prpSeries)
+      ? state.prpSeries.map((item) => ({
+          ...item,
+          funder: item.funder ?? "mutua",
+          requiresSedation: item.requiresSedation ?? false,
+          cadenceNote: item.cadenceNote ?? "según pauta del cirujano",
+        }))
+      : [],
+    prpSessions: Array.isArray(state.prpSessions)
+      ? state.prpSessions.map((item) => ({ ...item, location: item.location ?? "UCC" }))
+      : [],
   };
 }
 

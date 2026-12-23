@@ -22,6 +22,12 @@ import {
 } from "@/lib/lite/constants";
 import { projectCalendarForRole, projectedCasesInSlot } from "@/lib/lite/projection";
 import { applyEfficiencyOverride, efficiencyToneClass, evaluateSlotEfficiency } from "@/lib/lite/efficiency";
+import { approvePostCloseChange, closeLiteWeek, requestPostCloseChange, weekStartOf } from "@/lib/lite/postClose";
+import { buildPrpEkonEvents, cancelSecondSession, createPrpSeries, markSessionCommunicated, moveFirstSession, projectPrpForRole, proposeAutomaticSeries, updateUccConfig } from "@/lib/lite/prp";
+import { resolveExpiredLinkedReservation } from "@/lib/lite/expiry";
+import { updateCaseCoreFields } from "@/lib/lite/circuit";
+import { liteNextWeekStart as nextWeekStartDate } from "@/lib/lite/dates";
+import { toISODate } from "@/lib/utils";
 import {
   detectOverlaps,
   effectiveCaseStatus,
@@ -65,7 +71,7 @@ import { runConcurrencyScenario, runOccupiedClosureScenario, runUncertainEkonSce
 import { LITE_DEMO_BANNER, type LiteActor, type LiteCapacityReason, type LiteEkonAckStatus, type LiteEfficiencyCandidate, type LiteFunder, type LiteResourceId, type LiteShift, type LiteSlotSelection, type LiteSlotVisualStatus, type LiteSpecialty, type LiteState } from "@/lib/lite/types";
 import { InlineNotice } from "@/components/ui/InlineNotice";
 
-type LiteTab = "calendario" | "capacidad" | "circuito" | "cierre" | "auditoria" | "ekon" | "escenarios";
+type LiteTab = "calendario" | "capacidad" | "circuito" | "cierre" | "auditoria" | "ekon" | "prp" | "escenarios";
 
 const TABS: Array<{ id: LiteTab; label: string }> = [
   { id: "calendario", label: "Calendario" },
@@ -74,6 +80,7 @@ const TABS: Array<{ id: LiteTab; label: string }> = [
   { id: "cierre", label: "Cierre jueves" },
   { id: "auditoria", label: "Auditoría" },
   { id: "ekon", label: "Puente EKON" },
+  { id: "prp", label: "PRP · UCC" },
   { id: "escenarios", label: "Escenarios adversos" },
 ];
 
@@ -156,7 +163,7 @@ export function LiteApp({ liteEnabled = isLiteDemoEnabled() }: { liteEnabled?: b
   const projection = useMemo(() => (state ? projectCalendarForRole(state, actor) : null), [state, actor]);
   const surgeonMode = actor.role === "cirujano";
   const visibleTabs = surgeonMode
-    ? TABS.filter((item) => item.id === "calendario")
+    ? TABS.filter((item) => item.id === "calendario" || item.id === "prp")
     : TABS;
 
   if (!liteEnabled) {
@@ -309,7 +316,7 @@ export function LiteApp({ liteEnabled = isLiteDemoEnabled() }: { liteEnabled?: b
         {expiryAlerts.length > 0 && !surgeonMode && (
           <InlineNotice variant="warning">
             Caducidad provisional: {expiryAlerts.map((item) => `${item.demoCode} (${item.phase === "aviso_caducidad" ? "aviso de expiración próxima" : "caducada"})`).join(" · ")}.
-            Muestre el aviso antes de liberar.
+            Si ya hay pacientes vinculados, no se libera sola: pasa a Caducada · Revisión Gestor.
           </InlineNotice>
         )}
         {error && <InlineNotice variant="error">{error}</InlineNotice>}
@@ -666,6 +673,7 @@ export function LiteApp({ liteEnabled = isLiteDemoEnabled() }: { liteEnabled?: b
           <ThursdayPanel
             state={state}
             actor={actor}
+            onChange={persist}
             onCall={(caseId, status, arrival) => run(updateCallStatus(state, actor, caseId, status, arrival), "Llamada registrada.")}
           />
         )}
@@ -697,6 +705,10 @@ export function LiteApp({ liteEnabled = isLiteDemoEnabled() }: { liteEnabled?: b
               </tbody>
             </table>
           </section>
+        )}
+
+        {tab === "prp" && (
+          <PrpPanel state={state} actor={actor} onChange={persist} onError={setError} onNotice={setNotice} />
         )}
 
         {tab === "ekon" && !surgeonMode && (
@@ -767,6 +779,20 @@ export function LiteApp({ liteEnabled = isLiteDemoEnabled() }: { liteEnabled?: b
                       </div>
                     )}
                   </div>
+                </article>
+              ))}
+            </div>
+            <div className="space-y-2">
+              <h3 className="font-semibold">Series PRP · eventos EKON por sesión</h3>
+              {state.prpSeries.length === 0 && <p className="text-sm text-slate-500">No hay series PRP. Cree una en la pestaña PRP · UCC.</p>}
+              {state.prpSeries.map((series) => (
+                <article key={series.serieId} className="rounded-lg border bg-white p-3 text-sm">
+                  <p><strong>{series.serieId}</strong> · {series.initials} · {series.demoCode}</p>
+                  <ul className="mt-1 text-xs text-slate-600">
+                    {buildPrpEkonEvents(state, series.serieId).map((event) => (
+                      <li key={event.idempotencyKey}>{event.operation} · {event.idempotencyKey} · no crea otra historia</li>
+                    ))}
+                  </ul>
                 </article>
               ))}
             </div>
@@ -931,13 +957,24 @@ function CircuitPanel({
       <LiteInfo>{shadowModeNotice()}</LiteInfo>
       <div className="rounded-xl border bg-white p-4">
         <h2 className="font-semibold">Caducidad de reserva provisional</h2>
-        <p className="text-sm text-slate-600">Plazo actual: {state.provisionalTtlHours} h · aviso {state.expiryWarningHours} h antes. Si no llega la tabla, se avisa y solo después se libera. Una reserva provisional nunca es un paciente confirmado.</p>
+        <p className="text-sm text-slate-600">Plazo actual: {state.provisionalTtlHours} h · aviso {state.expiryWarningHours} h antes. Si no llega la tabla, se avisa y solo después se libera. Si ya hay pacientes vinculados, la caducidad queda en «Caducada · Revisión Gestor» y no se libera sola.</p>
         <div className="mt-2 flex flex-wrap gap-2">
           <button type="button" className="btn-ribera-secondary" onClick={() => apply(setExpiryPolicy(state, 48, 12), "Plazo de caducidad actualizado.")}>Plazo 48 h / aviso 12 h</button>
           <button type="button" className="btn-ribera-secondary" onClick={() => { onChange(warnUpcomingExpirations(state, actor)); onNotice("Aviso de expiración próxima mostrado."); }}>Mostrar aviso de caducidad</button>
           <button type="button" className="btn-ribera-secondary" onClick={() => apply(releaseExpiredProvisionals(state, actor), "Reservas caducadas liberadas tras el aviso.")}>Liberar caducadas</button>
         </div>
         <div className="mt-3 space-y-1 text-sm">
+          {state.cases.filter((item) => item.expiryReview === "caducada_revision_gestor" && !item.cancelled).map((item) => (
+            <div key={`exp-${item.id}`} className="flex flex-wrap items-center gap-2">
+              <span>{item.demoCode} · Caducada · Revisión Gestor</span>
+              {canManageCapacity(actor.role) && (
+                <>
+                  <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => apply(resolveExpiredLinkedReservation(state, actor, item.id, "mantener", "Gestor mantiene la reserva vinculada"), "Reserva mantenida tras revisión.")}>Mantener</button>
+                  <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => apply(resolveExpiredLinkedReservation(state, actor, item.id, "liberar", "Gestor libera la reserva vinculada"), "Reserva liberada tras revisión.")}>Liberar</button>
+                </>
+              )}
+            </div>
+          ))}
           {state.cases.filter((item) => item.requiresRevalidation && !item.cancelled).map((item) => (
             <div key={item.id} className="flex flex-wrap items-center gap-2">
               <span>{item.demoCode} exige revalidación de preoperatorio/financiación.</span>
@@ -1015,6 +1052,10 @@ function CircuitPanel({
                 <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => apply(updateAuthorization(state, actor, item.id, "aprobada"), "Financiación aprobada. Si faltaba, se propone cita de preoperatorio.")}>Aprobar financiación</button>
                 <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => apply(updateAuthorization(state, actor, item.id, "denegada"), "Financiación denegada.")}>Denegar</button>
                 <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => apply(updatePreop(state, actor, item.id, "apto"), "Preoperatorio apto.")}>Marcar preop apto</button>
+                <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => apply(updatePreop(state, actor, item.id, "exento_documentado"), "Preoperatorio exento documentado.")}>Exento documentado</button>
+                <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => apply(updatePreop(state, actor, item.id, "pendiente_pruebas"), "Preoperatorio pendiente de pruebas.")}>Pendiente pruebas</button>
+                <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => apply(updateCaseCoreFields(state, actor, item.id, { procedure: `${item.procedure} · rev` }), "Procedimiento modificado: requiere revalidación.")}>Cambiar procedimiento</button>
+                <span className="text-xs text-slate-500">{item.preop} · {item.authorizationRef || "sin ref."} · vigencia {item.authorizationValidUntil} · sesiones {item.authorizedSessions}{item.requiresRevalidation ? " · requiere revalidación" : ""}{item.expiryReview ? " · Caducada · Revisión Gestor" : ""}</span>
               </div>
             </article>
           ))}
@@ -1027,10 +1068,12 @@ function CircuitPanel({
 function ThursdayPanel({
   state,
   actor,
+  onChange,
   onCall,
 }: {
   state: LiteState;
   actor: LiteActor;
+  onChange: (state: LiteState) => void;
   onCall: (caseId: string, status: "confirmada" | "no_localizado", arrival?: string) => void;
 }) {
   const checklist = buildThursdayChecklist(state);
@@ -1040,7 +1083,18 @@ function ThursdayPanel({
     <section className="space-y-4">
       <div className="rounded-xl border bg-white p-4">
         <h2 className="text-lg font-semibold text-[var(--ribera-navy)]">Cierre semanal del jueves · semana siguiente</h2>
-        <p className="text-sm text-slate-600">Verifique preoperatorio y financiación, y registre las llamadas de confirmación de fecha y hora de llegada.</p>
+        <p className="text-sm text-slate-600">Solo `apto` o `exento_documentado` desbloquean el check de cierre. Si cambia fecha, procedimiento o financiador, hay que revalidar antes del jueves.</p>
+        <button
+          type="button"
+          className="btn-ribera-secondary mt-2"
+          onClick={() => {
+            const weekStart = toISODate(nextWeekStartDate());
+            const result = closeLiteWeek(state, actor, weekStart);
+            if (!result.error) onChange(result.state);
+          }}
+        >
+          Marcar semana siguiente como cerrada
+        </button>
         <div className="mt-3 space-y-2">
           {checklist.map((item) => (
             <article key={item.caseId} className="rounded-lg border p-3 text-sm">
@@ -1053,16 +1107,210 @@ function ThursdayPanel({
                   <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => onCall(item.caseId, "no_localizado")}>No localizado</button>
                 </div>
               )}
+              {state.closedWeeks.includes(weekStartOf(item.date)) && (
+                <button
+                  type="button"
+                  className="mt-2 rounded border px-2 py-1 text-xs"
+                  onClick={() => {
+                    const result = requestPostCloseChange(state, actor, {
+                      caseId: item.caseId,
+                      reason: "Cambio comunicado por WhatsApp/correo tras el cierre",
+                      impact: "Reprogramar fecha o avisar al paciente ficticio",
+                      patch: { procedure: `${item.procedure} · postcierre` },
+                    });
+                    if (!result.error) onChange(result.state);
+                  }}
+                >
+                  Registrar solicitud de cambio post-cierre
+                </button>
+              )}
             </article>
           ))}
         </div>
       </div>
+      {state.postCloseRequests.filter((item) => item.status === "pendiente_gestor").map((request) => (
+        <article key={request.id} className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm">
+          <p>Solicitud post-cierre {request.id} · v{request.previousVersion} · {request.reason}</p>
+          {canManageCapacity(actor.role) && (
+            <button type="button" className="mt-2 rounded border px-2 py-1 text-xs" onClick={() => {
+              const result = approvePostCloseChange(state, actor, request.id);
+              if (!result.error) onChange(result.state);
+            }}>Aprobar cambio post-cierre</button>
+          )}
+        </article>
+      ))}
+      {state.affectedNotices.length > 0 && (
+        <div className="rounded-lg border bg-white p-3 text-sm">
+          <p className="font-semibold">Avisos a afectados</p>
+          {state.affectedNotices.map((notice) => <p key={notice.id} className="text-xs">{notice.audience}: {notice.message}</p>)}
+        </div>
+      )}
       <div className="space-y-3">
         <h3 className="font-semibold">Vista previa de correo por cirujano (iniciales)</h3>
         {emails.map((email) => (
           <article key={email.surgeonId} className="rounded-xl border bg-white p-4">
             <p className="text-sm font-semibold">{email.subject}</p>
             <pre className="mt-2 whitespace-pre-wrap text-xs text-slate-700">{email.body}</pre>
+          </article>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function PrpPanel({
+  state,
+  actor,
+  onChange,
+  onError,
+  onNotice,
+}: {
+  state: LiteState;
+  actor: LiteActor;
+  onChange: (state: LiteState) => void;
+  onError: (value: string) => void;
+  onNotice: (value: string) => void;
+}) {
+  const projection = projectPrpForRole(state, actor);
+  const surgeonMode = actor.role === "cirujano";
+  const defaultPrescriber = actor.surgeonId ?? LITE_SURGEONS[0]!.id;
+  const [prescriberId, setPrescriberId] = useState(defaultPrescriber);
+  const [numSesiones, setNumSesiones] = useState(3);
+  const [intervaloDias, setIntervaloDias] = useState(14);
+  const [funder, setFunder] = useState<LiteFunder>("mutua");
+  const [funding, setFunding] = useState<"bono_completo" | "autorizacion_por_sesion">("bono_completo");
+  const [sedation, setSedation] = useState(false);
+  const firstDate = state.cases.find((item) => item.date)?.date ?? toISODate(nextWeekStartDate());
+
+  const apply = (result: { state: LiteState; error?: string }, ok: string) => {
+    if (result.error) {
+      onError(result.error);
+      onNotice("");
+      return;
+    }
+    onChange(result.state);
+    onError("");
+    onNotice(ok);
+  };
+
+  return (
+    <section className="space-y-4">
+      <LiteInfo>
+        UCC es un recurso independiente de Q1–Q3. La cadencia y el número de sesiones siguen la pauta del cirujano (el valor visual 3 sesiones / 14 días es solo el punto de partida). Mutua y aseguradora autorizan el bono completo por defecto.
+      </LiteInfo>
+      {!surgeonMode && (
+        <div className="rounded-xl border bg-white p-4">
+          <h2 className="font-semibold">Configuración UCC</h2>
+          <div className="mt-2 grid gap-2 md:grid-cols-3">
+            <label className="text-xs text-slate-600">Puestos simultáneos
+              <input type="number" className="mt-1 w-full rounded border px-2 py-1.5 text-sm" value={state.uccConfig.simultaneousSlots} onChange={(event) => onChange(updateUccConfig(state, { simultaneousSlots: Number(event.target.value) }))} />
+            </label>
+            <label className="text-xs text-slate-600">Minutos por sesión
+              <input type="number" className="mt-1 w-full rounded border px-2 py-1.5 text-sm" value={state.uccConfig.sessionMinutes} onChange={(event) => onChange(updateUccConfig(state, { sessionMinutes: Number(event.target.value) }))} />
+            </label>
+            <p className="text-xs text-slate-600">L–V mañana {state.uccConfig.morningStart}–{state.uccConfig.morningEnd} · tarde {state.uccConfig.afternoonStart}–{state.uccConfig.afternoonEnd}</p>
+          </div>
+        </div>
+      )}
+      {!surgeonMode && (
+        <form
+          className="rounded-xl border bg-white p-4 grid gap-2 md:grid-cols-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const form = new FormData(event.currentTarget);
+            const surgeon = LITE_SURGEONS.find((item) => item.id === prescriberId) ?? LITE_SURGEONS[0]!;
+            const created = createPrpSeries(state, actor, {
+              demoCode: String(form.get("demoCode") ?? "HC-LITE-DEMO-PRP1"),
+              initials: String(form.get("initials") ?? "P.R."),
+              prescriberId: surgeon.id,
+              prescriberName: surgeon.name,
+              indication: String(form.get("indication") ?? "PRP demo"),
+              numSesiones,
+              intervaloDias,
+              funder,
+              funding,
+              requiresSedation: sedation,
+            });
+            if (created.error || !created.serieId) {
+              onError(created.error ?? "No se pudo crear la serie.");
+              return;
+            }
+            apply(proposeAutomaticSeries(created.state, actor, created.serieId, firstDate), "Serie PRP propuesta según pauta del cirujano.");
+          }}
+        >
+          <h2 className="font-semibold md:col-span-2">Nueva serie PRP</h2>
+          <label className="text-xs text-slate-600">Código ficticio<input name="demoCode" defaultValue="HC-LITE-DEMO-PRP1" className="mt-1 w-full rounded border px-2 py-1.5 text-sm" /></label>
+          <label className="text-xs text-slate-600">Iniciales<input name="initials" defaultValue="P.R." className="mt-1 w-full rounded border px-2 py-1.5 text-sm" /></label>
+          <label className="text-xs text-slate-600">Prescriptor
+            <select className="mt-1 w-full rounded border px-2 py-1.5 text-sm" value={prescriberId} onChange={(event) => setPrescriberId(event.target.value)}>
+              {LITE_SURGEONS.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </label>
+          <label className="text-xs text-slate-600">Indicación<input name="indication" defaultValue="PRP ambulatorio demo" className="mt-1 w-full rounded border px-2 py-1.5 text-sm" /></label>
+          <label className="text-xs text-slate-600">Nº sesiones (según pauta del cirujano)
+            <input type="number" className="mt-1 w-full rounded border px-2 py-1.5 text-sm" value={numSesiones} onChange={(event) => setNumSesiones(Number(event.target.value))} />
+          </label>
+          <label className="text-xs text-slate-600">Intervalo días (según pauta del cirujano)
+            <input type="number" className="mt-1 w-full rounded border px-2 py-1.5 text-sm" value={intervaloDias} onChange={(event) => setIntervaloDias(Number(event.target.value))} />
+          </label>
+          <label className="text-xs text-slate-600">Financiador
+            <select className="mt-1 w-full rounded border px-2 py-1.5 text-sm" value={funder} onChange={(event) => {
+              const next = event.target.value as LiteFunder;
+              setFunder(next);
+              if (next === "mutua" || next === "aseguradora") setFunding("bono_completo");
+            }}>
+              {LITE_FUNDERS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+            </select>
+          </label>
+          <label className="text-xs text-slate-600">Financiación
+            <select className="mt-1 w-full rounded border px-2 py-1.5 text-sm" value={funding} onChange={(event) => setFunding(event.target.value as "bono_completo" | "autorizacion_por_sesion")}>
+              <option value="bono_completo">Bono completo de N sesiones</option>
+              <option value="autorizacion_por_sesion">Autorización por sesión (secundaria)</option>
+            </select>
+          </label>
+          <label className="flex items-center gap-2 text-xs text-slate-600 md:col-span-2">
+            <input type="checkbox" checked={sedation} onChange={(event) => setSedation(event.target.checked)} />
+            Requiere sedación/anestesia (si no, local sin anestesista · exento de preanestesia)
+          </label>
+          <button type="submit" className="btn-ribera-primary md:col-span-2">Proponer serie automática</button>
+        </form>
+      )}
+      <div className="space-y-3">
+        {projection.series.length === 0 && <p className="text-sm text-slate-500">No hay series PRP visibles para este perfil.</p>}
+        {projection.series.map((series) => {
+          const sessions = projection.sessions.filter((item) => !item.anonymous && "serieId" in item && item.serieId === series.serieId);
+          return (
+            <article key={series.serieId} className="rounded-xl border bg-white p-4 text-sm">
+              <p><strong>{series.initials}</strong> · {series.demoCode} · {series.prescriberName}</p>
+              <p className="text-xs text-slate-600">{series.numSesiones} sesiones / {series.intervaloDias} días · {series.cadenceNote} · {series.funding} · preop {series.preop}{series.preopExemptionReason ? ` · ${series.preopExemptionReason}` : ""}</p>
+              {series.incident && <p className="text-xs text-amber-800">Pendiente decisión del prescriptor (recuperar / adaptar / suspender). El bono no se devuelve solo.</p>}
+              <ul className="mt-2 space-y-1">
+                {sessions.map((session) => (
+                  <li key={session.id} className="text-xs">
+                    {"sessionNum" in session ? `Sesión ${session.sessionNum}/${session.sessionTotal}` : "Sesión"} · {session.date} · {session.shift} · {session.location} · {session.status}
+                    {"overflowNotice" in session && session.overflowNotice ? ` · ${session.overflowNotice}` : ""}
+                    {"communicated" in session && session.communicated ? " · comunicada" : ""}
+                  </li>
+                ))}
+              </ul>
+              {!surgeonMode && (
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => apply(proposeAutomaticSeries(state, actor, series.serieId, firstDate), "Serie repropuesta.")}>Proponer serie automática</button>
+                  <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => {
+                    const first = state.prpSessions.find((item) => item.serieId === series.serieId && item.sessionNum === 1);
+                    if (first) onChange(markSessionCommunicated(state, first.id));
+                  }}>Marcar S1 comunicada</button>
+                  <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => apply(moveFirstSession(state, actor, series.serieId, firstDate), "Sesión 1 movida. Revise sesiones ya comunicadas.")}>Retrasar sesión 1</button>
+                  <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => apply(cancelSecondSession(state, actor, series.serieId), "Sesión 2 anulada. Pendiente decisión del prescriptor.")}>Anular sesión 2</button>
+                </div>
+              )}
+            </article>
+          );
+        })}
+        {surgeonMode && projection.sessions.filter((item) => item.anonymous).map((session) => (
+          <article key={session.id} className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm">
+            <p className="font-semibold">Ocupado</p>
+            <p className="text-xs text-slate-600">{session.date} · {session.shift} · {session.durationMinutes} min · {session.location}</p>
           </article>
         ))}
       </div>
