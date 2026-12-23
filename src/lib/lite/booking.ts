@@ -1,56 +1,53 @@
 import { appendLiteAudit } from "./audit";
-import { canMarkConfirmed, canPlaceCase, casesInSlot, nextFreeStartMinute, slotAvailableMinutes } from "./calendar";
+import { canPlaceCase, casesInSlot, nextFreeStartMinute, slotAvailableMinutes } from "./calendar";
 import { canManageCapacity, canOperateReservations, LITE_SURGEONS } from "./constants";
 import { liteNow } from "./clock";
-import type {
-  LiteActor,
-  LiteAuthorization,
-  LiteCase,
-  LiteFunder,
-  LitePreopStatus,
-  LiteResourceId,
-  LiteShift,
-  LiteState,
-} from "./types";
+import type { LiteActor, LiteCase, LiteResourceId, LiteShift, LiteState } from "./types";
 
-export interface LiteAppointmentInput {
-  demoCode: string;
-  initials: string;
-  procedure: string;
+export interface LiteReservationInput {
+  surgeonName: string;
   resourceId: LiteResourceId;
   date: string;
   shift: LiteShift;
+  startMinute?: number;
   durationMinutes: number;
-  funder: LiteFunder;
-  surgeonId: string;
-  authorization: LiteAuthorization;
-  preop: LitePreopStatus;
-  definitive: boolean;
+  tableReceived: boolean;
+  privatePatient: boolean;
 }
 
-function surgeonById(id: string) {
-  return LITE_SURGEONS.find((item) => item.id === id) ?? LITE_SURGEONS[0]!;
+function resolveSurgeon(name: string) {
+  const needle = name.trim().toLowerCase();
+  return LITE_SURGEONS.find((item) => item.name.toLowerCase() === needle || item.initials.toLowerCase() === needle);
+}
+
+function nextDemoCode(state: LiteState, now: Date): string {
+  const suffix = String(now.getTime()).slice(-6);
+  let code = `HC-LITE-DEMO-${suffix}`;
+  let attempt = 0;
+  while (state.cases.some((item) => item.demoCode === code)) {
+    attempt += 1;
+    code = `HC-LITE-DEMO-${suffix}${attempt}`;
+  }
+  return code;
 }
 
 export function bookLiteAppointment(
   state: LiteState,
   actor: LiteActor,
-  input: LiteAppointmentInput,
+  input: LiteReservationInput,
   now = liteNow(state),
 ): { state: LiteState; error?: string; caseId?: string } {
-  if (!canOperateReservations(actor.role)) return { state, error: "Este perfil no puede dar citas." };
-  const demoCode = input.demoCode.trim();
-  const initials = input.initials.trim();
-  if (!demoCode.startsWith("HC-LITE-DEMO-")) return { state, error: "Use un código ficticio HC-LITE-DEMO-…" };
-  if (!initials) return { state, error: "Indique las iniciales del paciente ficticio." };
-  if (state.cases.some((item) => !item.cancelled && item.demoCode === demoCode)) {
-    return { state, error: "Ya existe una cita demo con ese código." };
+  if (!canOperateReservations(actor.role)) return { state, error: "Este perfil no puede reservar." };
+  const surgeon = resolveSurgeon(input.surgeonName);
+  if (!surgeon) return { state, error: "Elija un cirujano de la lista de demostración." };
+  if (!Number.isFinite(input.durationMinutes) || input.durationMinutes <= 0) {
+    return { state, error: "Indique la duración en minutos." };
   }
 
   const slotCases = casesInSlot(state.cases, input.date, input.resourceId, input.shift);
   const available = slotAvailableMinutes(state.capacity, input.date, input.resourceId, input.shift);
-  const startMinute = nextFreeStartMinute(slotCases, input.durationMinutes, available);
-  if (startMinute === null) return { state, error: "No hay hueco libre en este turno." };
+  const startMinute = input.startMinute ?? nextFreeStartMinute(slotCases, input.durationMinutes, available);
+  if (startMinute === null || startMinute < 0) return { state, error: "No hay hueco libre en este turno." };
 
   const placement = canPlaceCase({
     cases: state.cases,
@@ -63,12 +60,12 @@ export function bookLiteAppointment(
   });
   if (!placement.ok) return { state, error: placement.reason };
 
-  const surgeon = surgeonById(input.surgeonId);
+  const demoCode = nextDemoCode(state, now);
   const created: LiteCase = {
     id: `lite-case-${now.getTime()}`,
     demoCode,
-    initials,
-    procedure: input.procedure.trim() || "Procedimiento demo",
+    initials: "R.D.",
+    procedure: "Reserva de tiempo demo",
     specialty: input.resourceId === "Q2" ? "oftalmologia" : "general",
     resourceId: input.resourceId,
     date: input.date,
@@ -76,13 +73,13 @@ export function bookLiteAppointment(
     startMinute,
     durationMinutes: input.durationMinutes,
     status: "provisional",
-    funder: input.funder,
-    authorization: input.authorization,
-    authorizationRef: input.authorization === "aprobada" ? `AUTH-DEMO-${demoCode.slice(-3)}` : "",
+    funder: input.privatePatient ? "privado" : "mutua",
+    authorization: "pendiente",
+    authorizationRef: "",
     authorizationValidUntil: input.date,
     authorizedSessions: 1,
-    preop: input.preop,
-    patientsLinked: true,
+    preop: "sin_citar",
+    patientsLinked: input.tableReceived,
     callStatus: "pendiente",
     phoneDemo: "600 000 000",
     surgeonId: surgeon.id,
@@ -91,20 +88,13 @@ export function bookLiteAppointment(
     ekonStatus: "pendiente_documento",
     censused: false,
     cancelled: false,
-    circuitStep: "reserva_provisional",
+    circuitStep: input.tableReceived ? "carga_tabla" : "reserva_provisional",
     reservedAt: now.toISOString(),
-    tableReceived: true,
+    tableReceived: input.tableReceived,
     expiryWarned: false,
     requiresRevalidation: false,
     version: 1,
   };
-
-  if (input.definitive) {
-    const allowed = canMarkConfirmed(created);
-    if (!allowed.ok) return { state, error: allowed.reason ?? "No se puede dejar como definitiva." };
-    created.status = "confirmado";
-    created.circuitStep = "listo_cierre";
-  }
 
   return {
     caseId: created.id,
@@ -116,8 +106,8 @@ export function bookLiteAppointment(
         entityType: "caso",
         entityId: created.id,
         previousValue: "",
-        newValue: `${created.demoCode} · ${created.status} · ${created.resourceId} · ${created.date}`,
-        reason: "Cita creada desde el calendario de citación.",
+        newValue: `${created.surgeonName} · ${created.durationMinutes} min · ${created.tableReceived ? "tabla ya enviada" : "pendiente de tabla"}`,
+        reason: "Reserva de tiempo creada desde el calendario.",
       },
       now,
     ),
@@ -128,72 +118,44 @@ export function updateLiteAppointment(
   state: LiteState,
   actor: LiteActor,
   caseId: string,
-  patch: Partial<LiteAppointmentInput>,
+  patch: Partial<LiteReservationInput>,
   now = liteNow(state),
 ): { state: LiteState; error?: string } {
-  if (!canOperateReservations(actor.role)) return { state, error: "Este perfil no puede editar citas." };
+  if (!canOperateReservations(actor.role)) return { state, error: "Este perfil no puede editar reservas." };
   const current = state.cases.find((item) => item.id === caseId && !item.cancelled);
-  if (!current) return { state, error: "Cita no encontrada." };
+  if (!current) return { state, error: "Reserva no encontrada." };
 
-  const nextDate = patch.date ?? current.date;
-  const nextResource = patch.resourceId ?? current.resourceId;
-  const nextShift = patch.shift ?? current.shift;
+  const surgeon = patch.surgeonName ? resolveSurgeon(patch.surgeonName) : null;
+  if (patch.surgeonName && !surgeon) return { state, error: "Elija un cirujano de la lista de demostración." };
+
   const nextDuration = patch.durationMinutes ?? current.durationMinutes;
-  const moved = nextDate !== current.date || nextResource !== current.resourceId || nextShift !== current.shift || nextDuration !== current.durationMinutes;
-  let startMinute = current.startMinute;
-  if (moved) {
-    const slotCases = casesInSlot(state.cases, nextDate, nextResource, nextShift).filter((item) => item.id !== caseId);
-    const available = slotAvailableMinutes(state.capacity, nextDate, nextResource, nextShift);
-    const free = nextFreeStartMinute(slotCases, nextDuration, available);
-    if (free === null) return { state, error: "No hay hueco libre para reprogramar." };
-    startMinute = free;
-    const placement = canPlaceCase({
-      cases: state.cases,
-      rules: state.capacity,
-      date: nextDate,
-      resourceId: nextResource,
-      shift: nextShift,
-      startMinute,
-      durationMinutes: nextDuration,
-      ignoreCaseId: caseId,
-    });
-    if (!placement.ok) return { state, error: placement.reason };
-  }
+  const nextStart = patch.startMinute ?? current.startMinute;
+  const placement = canPlaceCase({
+    cases: state.cases,
+    rules: state.capacity,
+    date: current.date,
+    resourceId: current.resourceId,
+    shift: current.shift,
+    startMinute: nextStart,
+    durationMinutes: nextDuration,
+    ignoreCaseId: caseId,
+  });
+  if (!placement.ok) return { state, error: placement.reason };
 
-  const surgeon = patch.surgeonId ? surgeonById(patch.surgeonId) : null;
+  const tableReceived = patch.tableReceived ?? current.tableReceived;
   const updated: LiteCase = {
     ...current,
-    demoCode: patch.demoCode?.trim() || current.demoCode,
-    initials: patch.initials?.trim() || current.initials,
-    procedure: patch.procedure?.trim() || current.procedure,
-    resourceId: nextResource,
-    date: nextDate,
-    shift: nextShift,
-    startMinute,
+    startMinute: nextStart,
     durationMinutes: nextDuration,
-    funder: patch.funder ?? current.funder,
-    authorization: patch.authorization ?? current.authorization,
-    preop: patch.preop ?? current.preop,
+    funder: patch.privatePatient === undefined ? current.funder : patch.privatePatient ? "privado" : "mutua",
     surgeonId: surgeon?.id ?? current.surgeonId,
     surgeonName: surgeon?.name ?? current.surgeonName,
     surgeonInitials: surgeon?.initials ?? current.surgeonInitials,
+    tableReceived,
+    patientsLinked: tableReceived,
+    circuitStep: tableReceived ? "carga_tabla" : "reserva_provisional",
     version: current.version + 1,
-    requiresRevalidation:
-      (patch.date !== undefined && patch.date !== current.date) ||
-      (patch.procedure !== undefined && patch.procedure !== current.procedure) ||
-      (patch.funder !== undefined && patch.funder !== current.funder)
-        ? true
-        : current.requiresRevalidation,
   };
-
-  if (patch.definitive === true) {
-    const allowed = canMarkConfirmed({ ...updated, requiresRevalidation: false });
-    if (!allowed.ok) return { state, error: allowed.reason ?? "No se puede dejar como definitiva." };
-    updated.status = "confirmado";
-    updated.requiresRevalidation = false;
-  } else if (patch.definitive === false) {
-    updated.status = "provisional";
-  }
 
   return {
     state: appendLiteAudit(
@@ -203,13 +165,22 @@ export function updateLiteAppointment(
         action: "modificacion",
         entityType: "caso",
         entityId: caseId,
-        previousValue: `${current.date} · ${current.resourceId} · ${current.status}`,
-        newValue: `${updated.date} · ${updated.resourceId} · ${updated.status}`,
-        reason: "Cita editada o reprogramada desde el calendario.",
+        previousValue: `${current.surgeonName} · ${current.durationMinutes} min · ${current.tableReceived ? "tabla ya enviada" : "pendiente de tabla"}`,
+        newValue: `${updated.surgeonName} · ${updated.durationMinutes} min · ${updated.tableReceived ? "tabla ya enviada" : "pendiente de tabla"}`,
+        reason: "Reserva actualizada desde el calendario.",
       },
       now,
     ),
   };
+}
+
+export function markLiteTableSent(
+  state: LiteState,
+  actor: LiteActor,
+  caseId: string,
+  now = liteNow(state),
+): { state: LiteState; error?: string } {
+  return updateLiteAppointment(state, actor, caseId, { tableReceived: true }, now);
 }
 
 export function cancelLiteAppointment(
@@ -218,9 +189,9 @@ export function cancelLiteAppointment(
   caseId: string,
   now = liteNow(state),
 ): { state: LiteState; error?: string } {
-  if (!canOperateReservations(actor.role)) return { state, error: "Este perfil no puede cancelar citas." };
+  if (!canOperateReservations(actor.role)) return { state, error: "Este perfil no puede eliminar reservas." };
   const current = state.cases.find((item) => item.id === caseId && !item.cancelled);
-  if (!current) return { state, error: "Cita no encontrada." };
+  if (!current) return { state, error: "Reserva no encontrada." };
   return {
     state: appendLiteAudit(
       { ...state, cases: state.cases.map((item) => (item.id === caseId ? { ...item, cancelled: true } : item)) },
@@ -229,9 +200,9 @@ export function cancelLiteAppointment(
         action: "cancelacion",
         entityType: "caso",
         entityId: caseId,
-        previousValue: current.demoCode,
-        newValue: "cancelada",
-        reason: "Cancelación desde el calendario de citación.",
+        previousValue: current.surgeonName,
+        newValue: "eliminada",
+        reason: "Reserva eliminada desde el calendario.",
       },
       now,
     ),

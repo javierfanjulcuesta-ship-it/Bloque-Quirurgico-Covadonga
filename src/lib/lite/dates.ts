@@ -37,6 +37,14 @@ export function formatLiteDate(iso: string): string {
   }).format(new Date(`${iso}T12:00:00`));
 }
 
+export function shiftOffsetFromClock(shift: LiteShift, clock: string): number | null {
+  const start = shiftStartClock(shift);
+  const [startHours, startMinutes] = start.split(":").map(Number);
+  const [hours, minutes] = clock.split(":").map(Number);
+  if (![startHours, startMinutes, hours, minutes].every((value) => Number.isFinite(value))) return null;
+  return hours * 60 + minutes - (startHours * 60 + startMinutes);
+}
+
 export function clockFromShiftOffset(shift: LiteShift, startMinute: number): string {
   const start = shiftStartClock(shift);
   const [hours, minutes] = start.split(":").map(Number);

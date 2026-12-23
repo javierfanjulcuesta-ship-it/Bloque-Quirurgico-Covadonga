@@ -2,11 +2,10 @@
 
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { isLiteDemoEnabled } from "@/lib/lite/access";
-import { bookLiteAppointment, cancelLiteAppointment, toggleLiteShift, updateLiteAppointment } from "@/lib/lite/booking";
-import { findCapacityRule, slotVisualStatus } from "@/lib/lite/calendar";
+import { bookLiteAppointment, cancelLiteAppointment, markLiteTableSent, toggleLiteShift, updateLiteAppointment } from "@/lib/lite/booking";
+import { casesInSlot, findCapacityRule, nextFreeStartMinute, slotAvailableMinutes, slotVisualStatus } from "@/lib/lite/calendar";
 import {
   LITE_ACTORS,
-  LITE_FUNDERS,
   LITE_RESOURCES,
   LITE_SHIFTS,
   LITE_SURGEON_ACTORS,
@@ -14,42 +13,20 @@ import {
   LITE_WEEKDAYS,
   canManageCapacity,
   canOperateReservations,
-  funderLabel,
 } from "@/lib/lite/constants";
-import { formatLiteDate, liteNextWeekStart, liteWeekDates, liteWeekStart } from "@/lib/lite/dates";
+import { clockFromShiftOffset, formatLiteDate, liteNextWeekStart, liteWeekDates, liteWeekStart, shiftOffsetFromClock } from "@/lib/lite/dates";
 import { efficiencyToneClass, evaluateSlotEfficiency } from "@/lib/lite/efficiency";
 import { projectCalendarForRole, projectedCasesInSlot } from "@/lib/lite/projection";
 import { loadLiteState, resetLiteState, saveLiteState } from "@/lib/lite/store";
-import type {
-  LiteActor,
-  LiteAuthorization,
-  LiteEfficiencyCandidate,
-  LiteFunder,
-  LitePreopStatus,
-  LiteResourceId,
-  LiteShift,
-  LiteSlotSelection,
-  LiteState,
-} from "@/lib/lite/types";
+import type { LiteActor, LiteEfficiencyCandidate, LiteSlotSelection, LiteState } from "@/lib/lite/types";
 import { InlineNotice } from "@/components/ui/InlineNotice";
-
-const PREOP_OPTIONS: Array<{ id: LitePreopStatus; label: string }> = [
-  { id: "sin_citar", label: "Sin citar" },
-  { id: "citado", label: "Citado" },
-  { id: "pendiente_pruebas", label: "Pendiente de pruebas" },
-  { id: "apto", label: "Apto" },
-  { id: "no_apto", label: "No apto" },
-  { id: "exento_documentado", label: "Exento documentado" },
-];
 
 function subscribeNoop() {
   return () => undefined;
 }
 
-function funderClass(funder: LiteFunder): string {
-  if (funder === "privado") return "border border-violet-300 bg-violet-100 text-violet-900";
-  if (funder === "mutua") return "border border-sky-400 bg-sky-100 text-sky-950";
-  return "border border-teal-400 bg-teal-100 text-teal-950";
+function tableLabel(tableReceived?: boolean): string {
+  return tableReceived ? "Tabla ya enviada" : "Pendiente de tabla";
 }
 
 export function LiteApp({ liteEnabled = isLiteDemoEnabled() }: { liteEnabled?: boolean }) {
@@ -59,7 +36,7 @@ export function LiteApp({ liteEnabled = isLiteDemoEnabled() }: { liteEnabled?: b
   const [weekMode, setWeekMode] = useState<"current" | "next">("current");
   const [selected, setSelected] = useState<LiteSlotSelection | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [showForm, setShowForm] = useState(false);
+  const [modalOpen, setModalOpen] = useState(false);
   const [error, setError] = useState("");
   const [candidate, setCandidate] = useState<LiteEfficiencyCandidate | null>(null);
 
@@ -97,12 +74,19 @@ export function LiteApp({ liteEnabled = isLiteDemoEnabled() }: { liteEnabled?: b
   const selectedCases = selected && projection ? projectedCasesInSlot(projection, selected.date, selected.resourceId, selected.shift) : [];
   const selectedClosed = selected ? findCapacityRule(state.capacity, selected.date, selected.resourceId, selected.shift)?.mode === "closed" : false;
   const editing = editingId ? state.cases.find((item) => item.id === editingId) : undefined;
+  const defaultStart = selected
+    ? nextFreeStartMinute(
+        casesInSlot(state.cases, selected.date, selected.resourceId, selected.shift),
+        60,
+        slotAvailableMinutes(state.capacity, selected.date, selected.resourceId, selected.shift),
+      ) ?? 0
+    : 0;
 
   const run = (result: { state: LiteState; error?: string }) => {
     persist(result.state);
     setError(result.error ?? "");
     if (!result.error) {
-      setShowForm(false);
+      setModalOpen(false);
       setEditingId(null);
     }
   };
@@ -121,7 +105,7 @@ export function LiteApp({ liteEnabled = isLiteDemoEnabled() }: { liteEnabled?: b
                 onChange={(event) => {
                   const value = event.target.value;
                   setSelected(null);
-                  setShowForm(false);
+                  setModalOpen(false);
                   setEditingId(null);
                   if (value === "cirujano") setActor(LITE_SURGEON_ACTORS[0]!);
                   else if (value === "gestor") setActor(LITE_ACTORS.find((item) => item.role === "gestor") ?? LITE_ACTORS[0]!);
@@ -154,9 +138,10 @@ export function LiteApp({ liteEnabled = isLiteDemoEnabled() }: { liteEnabled?: b
               onClick={() => {
                 persist(resetLiteState());
                 setSelected(null);
-                setShowForm(false);
+                setModalOpen(false);
                 setEditingId(null);
                 setError("");
+                setCandidate(null);
               }}
             >
               Restablecer demo
@@ -168,289 +153,292 @@ export function LiteApp({ liteEnabled = isLiteDemoEnabled() }: { liteEnabled?: b
       <main className="mx-auto max-w-7xl space-y-3 px-4 py-4">
         {error && <InlineNotice variant="error">{error}</InlineNotice>}
 
-          <section className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap gap-2 text-[11px] font-semibold">
-                <span className="rounded border border-teal-500 bg-teal-50 px-2 py-1 text-teal-950">Verde · Recomendado</span>
-                <span className="rounded border border-slate-400 bg-slate-100 px-2 py-1 text-slate-800">Neutro · Disponible</span>
-                <span className="rounded border border-amber-500 bg-amber-50 px-2 py-1 text-amber-950">Ámbar · Evitar</span>
-                <span className="rounded border border-slate-700 bg-slate-700 px-2 py-1 text-white">Gris · Cerrado</span>
-              </div>
-              {canBook && (
-                <button
-                  type="button"
-                  className="btn-ribera-primary"
-                  onClick={() => {
-                    setShowForm(true);
-                    setEditingId(null);
-                    if (!selected) setSelected({ date: weekDates[0]!, resourceId: "Q1", shift: "morning" });
-                  }}
-                >
-                  + Nueva cita
-                </button>
-              )}
+        <section className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap gap-2 text-[11px] font-semibold">
+              <span className="rounded border border-teal-500 bg-teal-50 px-2 py-1 text-teal-950">Verde · Recomendado</span>
+              <span className="rounded border border-slate-400 bg-slate-100 px-2 py-1 text-slate-800">Neutro · Disponible</span>
+              <span className="rounded border border-amber-500 bg-amber-50 px-2 py-1 text-amber-950">Ámbar · Evitar</span>
+              <span className="rounded border border-slate-700 bg-slate-700 px-2 py-1 text-white">Gris · Cerrado</span>
             </div>
+            {canBook && (
+              <button
+                type="button"
+                className="btn-ribera-primary"
+                onClick={() => {
+                  const slot = selected ?? { date: weekDates[0]!, resourceId: "Q1" as const, shift: "morning" as const };
+                  setSelected(slot);
+                  setEditingId(null);
+                  setModalOpen(true);
+                  setCandidate({ durationMinutes: 60, funder: "mutua", specialty: slot.resourceId === "Q2" ? "oftalmologia" : "general" });
+                }}
+              >
+                + Nueva cita
+              </button>
+            )}
+          </div>
 
-            <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-              <table className="w-full min-w-[960px] border-collapse text-sm">
-                <thead>
-                  <tr className="bg-slate-50 text-left">
-                    <th className="border-b px-3 py-2">Sala</th>
-                    {weekDates.map((date, index) => (
-                      <th key={date} className="border-b px-3 py-2">
-                        {LITE_WEEKDAYS[index]?.label}
-                        <div className="text-xs font-normal text-slate-500">{formatLiteDate(date)}</div>
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {LITE_RESOURCES.map((resource) => (
-                    <tr key={resource.id}>
-                      <td className="border-b px-3 py-2 font-semibold text-[var(--ribera-navy)]">{resource.label}</td>
-                      {weekDates.map((date) => (
-                        <td key={`${resource.id}-${date}`} className="border-b px-2 py-2 align-top">
-                          {LITE_SHIFTS.map((shift) => {
-                            const visual = slotVisualStatus(state.cases, state.capacity, date, resource.id, shift.id);
-                            const slotCases = projection ? projectedCasesInSlot(projection, date, resource.id, shift.id) : [];
-                            const closed = visual === "bloqueado";
-                            const efficiency = evaluateSlotEfficiency({
-                              date,
-                              resourceId: resource.id,
-                              shift: shift.id,
-                              cases: state.cases,
-                              capacity: state.capacity,
-                              overrides: state.efficiencyOverrides,
-                              candidate: surgeonMode ? null : candidate,
-                            });
-                            return (
-                              <div key={shift.id} className="mb-2 rounded-lg border border-slate-200 p-2">
+          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+            <table className="w-full min-w-[960px] border-collapse text-sm">
+              <thead>
+                <tr className="bg-slate-50 text-left">
+                  <th className="border-b px-3 py-2">Sala</th>
+                  {weekDates.map((date, index) => (
+                    <th key={date} className="border-b px-3 py-2">
+                      {LITE_WEEKDAYS[index]?.label}
+                      <div className="text-xs font-normal text-slate-500">{formatLiteDate(date)}</div>
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {LITE_RESOURCES.map((resource) => (
+                  <tr key={resource.id}>
+                    <td className="border-b px-3 py-2 font-semibold text-[var(--ribera-navy)]">{resource.label}</td>
+                    {weekDates.map((date) => (
+                      <td key={`${resource.id}-${date}`} className="border-b px-2 py-2 align-top">
+                        {LITE_SHIFTS.map((shift) => {
+                          const visual = slotVisualStatus(state.cases, state.capacity, date, resource.id, shift.id);
+                          const slotCases = projection ? projectedCasesInSlot(projection, date, resource.id, shift.id) : [];
+                          const closed = visual === "bloqueado";
+                          const efficiency = evaluateSlotEfficiency({
+                            date,
+                            resourceId: resource.id,
+                            shift: shift.id,
+                            cases: state.cases,
+                            capacity: state.capacity,
+                            overrides: state.efficiencyOverrides,
+                            candidate: surgeonMode ? null : candidate,
+                          });
+                          return (
+                            <div key={shift.id} className="mb-2 rounded-lg border border-slate-200 p-2">
+                              <button
+                                type="button"
+                                className="w-full text-left"
+                                onClick={() => {
+                                  setSelected({ date, resourceId: resource.id, shift: shift.id });
+                                  setEditingId(null);
+                                  if (canBook && !closed) {
+                                    setModalOpen(true);
+                                    setCandidate({ durationMinutes: 60, funder: "mutua", specialty: resource.id === "Q2" ? "oftalmologia" : "general" });
+                                  } else {
+                                    setModalOpen(false);
+                                  }
+                                }}
+                              >
+                                <div className={`mb-1 rounded border px-1.5 py-1 text-[10px] font-semibold ${efficiencyToneClass(efficiency.level)}`} title={efficiency.reason}>
+                                  {efficiency.label}
+                                </div>
+                                <div className="flex items-center justify-between text-xs">
+                                  <span className="font-semibold">{shift.label}</span>
+                                  <span>{closed ? "Cerrado" : slotCases.length === 0 ? "Libre" : `${slotCases.length} reserva${slotCases.length === 1 ? "" : "s"}`}</span>
+                                </div>
+                              </button>
+                              <div className="mt-1 flex flex-col gap-1">
+                                {slotCases.map((item) => (
+                                  item.anonymous ? (
+                                    <span key={item.id} className="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                                      Ocupado · {item.durationMinutes} min
+                                    </span>
+                                  ) : (
+                                    <button
+                                      key={item.id}
+                                      type="button"
+                                      className="rounded border border-slate-200 bg-slate-50 px-1.5 py-1 text-left text-[10px]"
+                                      onClick={() => {
+                                        setSelected({ date, resourceId: resource.id, shift: shift.id });
+                                        setEditingId(item.id);
+                                        setModalOpen(canBook);
+                                      }}
+                                    >
+                                      <span className="font-semibold">{item.surgeonName}</span>
+                                      <span className="block text-slate-600">{clockFromShiftOffset(item.shift, item.startMinute)} · {item.durationMinutes} min</span>
+                                      <span className={`mt-0.5 inline-block rounded px-1 py-0.5 font-semibold ${item.tableReceived ? "bg-emerald-100 text-emerald-900" : "bg-amber-100 text-amber-900"}`}>
+                                        {tableLabel(item.tableReceived)}
+                                      </span>
+                                    </button>
+                                  )
+                                ))}
+                              </div>
+                              {gestorMode && (
                                 <button
                                   type="button"
-                                  className="w-full text-left"
-                                  onClick={() => {
-                                    setSelected({ date, resourceId: resource.id, shift: shift.id });
-                                    setShowForm(false);
-                                    setEditingId(null);
-                                  }}
+                                  className="mt-1 text-[11px] text-slate-600 underline"
+                                  onClick={() => run(toggleLiteShift(state, actor, { date, resourceId: resource.id, shift: shift.id }))}
                                 >
-                                  <div className={`mb-1 rounded border px-1.5 py-1 text-[10px] font-semibold ${efficiencyToneClass(efficiency.level)}`} title={efficiency.reason}>
-                                    {efficiency.label}
-                                  </div>
-                                  <div className="flex items-center justify-between text-xs">
-                                    <span className="font-semibold">{shift.label}</span>
-                                    <span>{closed ? "Cerrado" : slotCases.length === 0 ? "Libre" : `${slotCases.length} cita${slotCases.length === 1 ? "" : "s"}`}</span>
-                                  </div>
-                                  <div className="mt-1 flex flex-wrap gap-1">
-                                    {slotCases.map((item) => (
-                                      item.anonymous ? (
-                                        <span key={item.id} className="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">Ocupado</span>
-                                      ) : (
-                                        <span key={item.id} className="flex flex-wrap gap-1">
-                                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold">{item.initials}</span>
-                                          {item.funder && <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${funderClass(item.funder)}`}>{funderLabel(item.funder)}</span>}
-                                        </span>
-                                      )
-                                    ))}
-                                  </div>
+                                  {closed ? "Abrir turno" : "Cerrar turno"}
                                 </button>
-                                {gestorMode && (
-                                  <button
-                                    type="button"
-                                    className="mt-1 text-[11px] text-slate-600 underline"
-                                    onClick={() => run(toggleLiteShift(state, actor, { date, resourceId: resource.id, shift: shift.id }))}
-                                  >
-                                    {closed ? "Abrir turno" : "Cerrar turno"}
-                                  </button>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            {selected && (
-              <aside className="rounded-xl border border-slate-200 bg-white p-4">
-                <div className="flex items-start justify-between gap-2">
-                  <h2 className="font-semibold text-[var(--ribera-navy)]">
-                    {selected.resourceId} · {formatLiteDate(selected.date)} · {selected.shift === "morning" ? "Mañana" : "Tarde"}
-                  </h2>
-                  <button type="button" className="text-sm text-slate-500" onClick={() => { setSelected(null); setShowForm(false); setEditingId(null); }}>Cerrar</button>
-                </div>
-                {selectedClosed && <p className="mt-2 text-sm text-slate-600">Turno cerrado.</p>}
-                <div className="mt-3 space-y-2">
-                  {selectedCases.map((item) => (
-                    item.anonymous ? (
-                      <article key={item.id} className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm font-semibold">Ocupado · {item.durationMinutes} min</article>
-                    ) : (
-                      <article key={item.id} className="rounded-lg border border-slate-200 p-3">
-                        <p className="text-sm"><strong>{item.initials}</strong> · {item.demoCode} · {item.procedure} · {item.durationMinutes} min</p>
-                        <p className="text-xs text-slate-500">{item.surgeonInitials} · {item.statusLabel === "confirmado" ? "Definitiva" : "Provisional"} · Auth. {item.authorization} · Preop {item.preop}</p>
-                        {canBook && (
-                          <div className="mt-2 flex gap-2">
-                            <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => { setEditingId(item.id); setShowForm(true); }}>Editar</button>
-                            <button type="button" className="rounded border px-2 py-1 text-xs" onClick={() => run(cancelLiteAppointment(state, actor, item.id))}>Cancelar</button>
-                          </div>
-                        )}
-                      </article>
-                    )
-                  ))}
-                </div>
-
-                {canBook && !selectedClosed && (showForm || selectedCases.length === 0) && (
-                  <AppointmentForm
-                    selected={selected}
-                    weekDates={weekDates}
-                    editing={editing}
-                    onCandidate={setCandidate}
-                    onSubmit={(input) => {
-                      if (editing) run(updateLiteAppointment(state, actor, editing.id, input));
-                      else run(bookLiteAppointment(state, actor, input));
-                    }}
-                  />
-                )}
-              </aside>
-            )}
-          </section>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
       </main>
+
+      {modalOpen && selected && canBook && !selectedClosed && (
+        <div className="fixed inset-0 z-20 flex items-center justify-center bg-slate-900/40 p-4">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-4 shadow-lg">
+            <div className="mb-3 flex items-start justify-between gap-2">
+              <div>
+                <h2 className="font-semibold text-[var(--ribera-navy)]">{editing ? "Editar reserva" : "Nueva reserva"}</h2>
+                <p className="text-xs text-slate-500">{selected.resourceId} · {formatLiteDate(selected.date)} · {selected.shift === "morning" ? "Mañana" : "Tarde"}</p>
+              </div>
+              <button type="button" className="text-sm text-slate-500" onClick={() => { setModalOpen(false); setEditingId(null); setCandidate(null); }}>Cerrar</button>
+            </div>
+            {editing && !editing.tableReceived && (
+              <button
+                type="button"
+                className="mb-3 w-full rounded border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-900"
+                onClick={() => run(markLiteTableSent(state, actor, editing.id))}
+              >
+                Marcar tabla ya enviada
+              </button>
+            )}
+            <ReservationForm
+              selected={selected}
+              editing={editing}
+              defaultStart={editing?.startMinute ?? defaultStart}
+              onCandidate={setCandidate}
+              onSubmit={(input) => {
+                if (editing) run(updateLiteAppointment(state, actor, editing.id, input));
+                else run(bookLiteAppointment(state, actor, { ...input, date: selected.date, resourceId: selected.resourceId, shift: selected.shift }));
+              }}
+              onDelete={editing ? () => run(cancelLiteAppointment(state, actor, editing.id)) : undefined}
+            />
+            {selectedCases.length > 0 && !editing && (
+              <p className="mt-3 text-xs text-slate-500">Este turno ya tiene reservas. Ajuste la hora de inicio si hace falta.</p>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
-function AppointmentForm({
+function ReservationForm({
   selected,
-  weekDates,
   editing,
+  defaultStart,
   onCandidate,
   onSubmit,
+  onDelete,
 }: {
   selected: LiteSlotSelection;
-  weekDates: string[];
   editing?: LiteState["cases"][number];
+  defaultStart: number;
   onCandidate: (candidate: LiteEfficiencyCandidate | null) => void;
   onSubmit: (input: {
-    demoCode: string;
-    initials: string;
-    procedure: string;
-    resourceId: LiteResourceId;
-    date: string;
-    shift: LiteShift;
+    surgeonName: string;
+    startMinute: number;
     durationMinutes: number;
-    funder: LiteFunder;
-    surgeonId: string;
-    authorization: LiteAuthorization;
-    preop: LitePreopStatus;
-    definitive: boolean;
+    tableReceived: boolean;
+    privatePatient: boolean;
   }) => void;
+  onDelete?: () => void;
 }) {
   const [durationMinutes, setDurationMinutes] = useState(editing?.durationMinutes ?? 60);
-  const [funder, setFunder] = useState<LiteFunder>(editing?.funder ?? "mutua");
+  const [privatePatient, setPrivatePatient] = useState(editing?.funder === "privado");
+  const [startClock, setStartClock] = useState(clockFromShiftOffset(selected.shift, defaultStart));
+
+  const refreshCandidate = (duration: number, isPrivate: boolean) => {
+    onCandidate(duration > 0 ? { durationMinutes: duration, funder: isPrivate ? "privado" : "mutua", specialty: selected.resourceId === "Q2" ? "oftalmologia" : "general" } : null);
+  };
 
   return (
     <form
-      className="mt-4 grid gap-2 rounded-lg border border-dashed border-slate-300 p-3 md:grid-cols-3"
+      className="space-y-3"
       onSubmit={(event) => {
         event.preventDefault();
         const form = new FormData(event.currentTarget);
+        const startMinute = shiftOffsetFromClock(selected.shift, startClock);
+        if (startMinute === null) return;
         onSubmit({
-          demoCode: String(form.get("demoCode") ?? ""),
-          initials: String(form.get("initials") ?? ""),
-          procedure: String(form.get("procedure") ?? ""),
-          resourceId: String(form.get("resourceId") ?? selected.resourceId) as LiteResourceId,
-          date: String(form.get("date") ?? selected.date),
-          shift: String(form.get("shift") ?? selected.shift) as LiteShift,
+          surgeonName: String(form.get("surgeonName") ?? ""),
+          startMinute,
           durationMinutes,
-          funder,
-          surgeonId: String(form.get("surgeonId") ?? LITE_SURGEONS[0]!.id),
-          authorization: String(form.get("authorization") ?? "pendiente") as LiteAuthorization,
-          preop: String(form.get("preop") ?? "sin_citar") as LitePreopStatus,
-          definitive: String(form.get("status") ?? "provisional") === "definitiva",
+          tableReceived: String(form.get("tableStatus") ?? "pendiente") === "enviada",
+          privatePatient,
         });
       }}
     >
-      <p className="md:col-span-3 text-sm font-semibold">{editing ? "Editar cita" : "Nueva cita"}</p>
-      <label className="text-xs text-slate-600">Cirujano
-        <select name="surgeonId" defaultValue={editing?.surgeonId ?? LITE_SURGEONS[0]!.id} className="mt-1 w-full rounded border px-2 py-1.5 text-sm">
-          {LITE_SURGEONS.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </select>
-      </label>
-      <label className="text-xs text-slate-600">Paciente ficticio
-        <input name="initials" defaultValue={editing?.initials ?? "U.V."} className="mt-1 w-full rounded border px-2 py-1.5 text-sm" />
-      </label>
-      <label className="text-xs text-slate-600">Código ficticio
-        <input name="demoCode" defaultValue={editing?.demoCode ?? "HC-LITE-DEMO-200"} className="mt-1 w-full rounded border px-2 py-1.5 text-sm" />
-      </label>
-      <label className="text-xs text-slate-600">Procedimiento
-        <input name="procedure" defaultValue={editing?.procedure ?? "Procedimiento demo"} className="mt-1 w-full rounded border px-2 py-1.5 text-sm" />
-      </label>
-      <label className="text-xs text-slate-600">Duración (min)
+      <label className="block text-xs text-slate-600">Nombre del cirujano
         <input
-          type="number"
+          name="surgeonName"
+          list="lite-surgeons"
+          defaultValue={editing?.surgeonName ?? ""}
+          placeholder="Empiece a escribir el cirujano"
           className="mt-1 w-full rounded border px-2 py-1.5 text-sm"
-          value={durationMinutes}
+          required
+        />
+        <datalist id="lite-surgeons">
+          {LITE_SURGEONS.map((item) => <option key={item.id} value={item.name} />)}
+        </datalist>
+      </label>
+      <div className="grid grid-cols-2 gap-2">
+        <label className="text-xs text-slate-600">Hora inicio
+          <input type="time" className="mt-1 w-full rounded border px-2 py-1.5 text-sm" value={startClock} onChange={(event) => setStartClock(event.target.value)} />
+        </label>
+        <label className="text-xs text-slate-600">Duración (min)
+          <input
+            type="number"
+            className="mt-1 w-full rounded border px-2 py-1.5 text-sm"
+            value={durationMinutes}
+            onChange={(event) => {
+              const next = Number(event.target.value);
+              setDurationMinutes(next);
+              refreshCandidate(next, privatePatient);
+            }}
+          />
+        </label>
+      </div>
+      <div className="flex flex-wrap gap-1">
+        {[30, 60, 90, 120].map((minutes) => (
+          <button
+            key={minutes}
+            type="button"
+            className={`rounded border px-2 py-1 text-xs ${durationMinutes === minutes ? "bg-[var(--ribera-navy)] text-white" : "bg-white"}`}
+            onClick={() => {
+              setDurationMinutes(minutes);
+              refreshCandidate(minutes, privatePatient);
+            }}
+          >
+            {minutes} min
+          </button>
+        ))}
+      </div>
+      <fieldset className="space-y-1">
+        <legend className="text-xs text-slate-600">Estado de la reserva</legend>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="radio" name="tableStatus" value="pendiente" defaultChecked={!editing?.tableReceived} />
+          Reserva pendiente de tabla
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="radio" name="tableStatus" value="enviada" defaultChecked={Boolean(editing?.tableReceived)} />
+          Tabla ya enviada
+        </label>
+      </fieldset>
+      <label className="flex items-center gap-2 text-xs text-slate-600">
+        <input
+          type="checkbox"
+          checked={privatePatient}
           onChange={(event) => {
-            const next = Number(event.target.value);
-            setDurationMinutes(next);
-            onCandidate(next > 0 ? { durationMinutes: next, funder, specialty: selected.resourceId === "Q2" ? "oftalmologia" : "general" } : null);
+            setPrivatePatient(event.target.checked);
+            refreshCandidate(durationMinutes, event.target.checked);
           }}
         />
+        Paciente privado
       </label>
-      <label className="text-xs text-slate-600">Financiador
-        <select
-          className="mt-1 w-full rounded border px-2 py-1.5 text-sm"
-          value={funder}
-          onChange={(event) => {
-            const next = event.target.value as LiteFunder;
-            setFunder(next);
-            onCandidate({ durationMinutes, funder: next, specialty: selected.resourceId === "Q2" ? "oftalmologia" : "general" });
-          }}
-        >
-          {LITE_FUNDERS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-        </select>
-      </label>
-      <label className="text-xs text-slate-600">Estado
-        <select name="status" defaultValue={editing?.status === "confirmado" ? "definitiva" : "provisional"} className="mt-1 w-full rounded border px-2 py-1.5 text-sm">
-          <option value="provisional">Provisional</option>
-          <option value="definitiva">Definitiva</option>
-        </select>
-      </label>
-      <label className="text-xs text-slate-600">Autorización
-        <select name="authorization" defaultValue={editing?.authorization ?? "pendiente"} className="mt-1 w-full rounded border px-2 py-1.5 text-sm">
-          <option value="pendiente">Pendiente</option>
-          <option value="aprobada">Aprobada</option>
-          <option value="denegada">Denegada</option>
-        </select>
-      </label>
-      <label className="text-xs text-slate-600">Preoperatorio
-        <select name="preop" defaultValue={editing?.preop ?? "sin_citar"} className="mt-1 w-full rounded border px-2 py-1.5 text-sm">
-          {PREOP_OPTIONS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-        </select>
-      </label>
-      {editing && (
-        <>
-          <label className="text-xs text-slate-600">Fecha
-            <select name="date" defaultValue={editing.date} className="mt-1 w-full rounded border px-2 py-1.5 text-sm">
-              {weekDates.map((date) => <option key={date} value={date}>{formatLiteDate(date)}</option>)}
-            </select>
-          </label>
-          <label className="text-xs text-slate-600">Sala
-            <select name="resourceId" defaultValue={editing.resourceId} className="mt-1 w-full rounded border px-2 py-1.5 text-sm">
-              {LITE_RESOURCES.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-            </select>
-          </label>
-          <label className="text-xs text-slate-600">Turno
-            <select name="shift" defaultValue={editing.shift} className="mt-1 w-full rounded border px-2 py-1.5 text-sm">
-              {LITE_SHIFTS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-            </select>
-          </label>
-        </>
+      <button type="submit" className="btn-ribera-primary w-full">{editing ? "Guardar cambios" : "Reservar"}</button>
+      {onDelete && (
+        <button type="button" className="w-full rounded border border-slate-300 px-3 py-2 text-sm" onClick={onDelete}>Eliminar reserva</button>
       )}
-      <button type="submit" className="btn-ribera-primary md:col-span-3">{editing ? "Guardar cambios" : "Dar cita"}</button>
     </form>
   );
 }

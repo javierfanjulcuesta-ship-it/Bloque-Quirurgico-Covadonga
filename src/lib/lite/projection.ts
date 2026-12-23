@@ -32,6 +32,7 @@ export interface LiteProjectedCase {
   preop?: LiteCase["preop"];
   ekonStatus?: LiteCase["ekonStatus"];
   incidentReason?: string;
+  tableReceived?: boolean;
 }
 
 export interface LiteCalendarProjection {
@@ -64,6 +65,7 @@ function ownCase(item: LiteCase): LiteProjectedCase {
     preop: item.preop,
     ekonStatus: item.ekonStatus,
     incidentReason: item.incidentReason,
+    tableReceived: item.tableReceived,
   };
 }
 
