@@ -94,9 +94,17 @@ function statusClass(status: string): string {
 }
 
 function funderClass(funder: LiteFunder): string {
-  if (funder === "privado") return "bg-violet-100 text-violet-900";
-  if (funder === "mutua") return "bg-sky-100 text-sky-900";
-  return "bg-indigo-100 text-indigo-900";
+  if (funder === "privado") return "border border-violet-300 bg-violet-100 text-violet-900";
+  if (funder === "mutua") return "border border-sky-400 bg-sky-100 text-sky-950";
+  return "border border-teal-400 bg-teal-100 text-teal-950";
+}
+
+function LiteInfo({ children }: { children: string }) {
+  return (
+    <div role="status" className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm leading-snug text-slate-800">
+      {children}
+    </div>
+  );
 }
 
 function downloadText(filename: string, content: string, mime: string) {
@@ -177,7 +185,7 @@ export function LiteApp() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50">
+    <div className="min-h-screen overflow-x-hidden bg-slate-50">
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-7xl flex-col gap-3 px-4 py-4 md:flex-row md:items-center md:justify-between">
           <div>
@@ -186,10 +194,10 @@ export function LiteApp() {
             <p className="mt-1 text-sm text-slate-600">{LITE_DEMO_BANNER}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <label className="text-sm text-slate-700">
+            <label className="flex min-w-0 max-w-full flex-col gap-1 text-sm text-slate-700 sm:flex-row sm:items-center">
               Perfil demo
               <select
-                className="ml-2 rounded border border-slate-300 bg-white px-2 py-1.5 text-sm"
+                className="w-full max-w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-sm sm:ml-2 sm:w-auto"
                 value={actor.id}
                 onChange={(event) => setActor(LITE_ACTORS.find((item) => item.id === event.target.value) ?? LITE_ACTORS[0]!)}
               >
@@ -228,7 +236,11 @@ export function LiteApp() {
             <button
               key={item.id}
               type="button"
-              onClick={() => setTab(item.id)}
+              onClick={() => {
+                setTab(item.id);
+                setError("");
+                setNotice("");
+              }}
               className={`rounded-lg px-3 py-2 text-sm font-semibold ${tab === item.id ? "bg-[var(--ribera-navy)] text-white" : "bg-slate-100 text-slate-700"}`}
             >
               {item.label}
@@ -241,10 +253,16 @@ export function LiteApp() {
         {overlaps.length > 0 && (
           <InlineNotice variant="error">Se han detectado solapamientos en el estado demo. Restablezca Lite.</InlineNotice>
         )}
-        <InlineNotice variant={phase === "abierto" ? "info" : "warning"}>
-          Reloj demo: {now.toLocaleString("es-ES", { timeZone: "Europe/Madrid" })} · {operationalPhaseLabel(phase)}.
-          Corte de recepción: miércoles 13:00. Cierre operativo: jueves. Una reserva provisional nunca equivale a paciente confirmado.
-        </InlineNotice>
+        {phase === "abierto" ? (
+          <LiteInfo>
+            {`Reloj demo: ${now.toLocaleString("es-ES", { timeZone: "Europe/Madrid" })} · ${operationalPhaseLabel(phase)}. Corte de recepción: miércoles 13:00. Cierre operativo: jueves. Una reserva provisional nunca equivale a paciente confirmado.`}
+          </LiteInfo>
+        ) : (
+          <InlineNotice variant="warning">
+            Reloj demo: {now.toLocaleString("es-ES", { timeZone: "Europe/Madrid" })} · {operationalPhaseLabel(phase)}.
+            Corte de recepción: miércoles 13:00. Cierre operativo: jueves. Una reserva provisional nunca equivale a paciente confirmado.
+          </InlineNotice>
+        )}
         {expiryAlerts.length > 0 && (
           <InlineNotice variant="warning">
             Caducidad provisional: {expiryAlerts.map((item) => `${item.demoCode} (${item.phase === "aviso_caducidad" ? "aviso de expiración próxima" : "caducada"})`).join(" · ")}.
@@ -319,8 +337,13 @@ export function LiteApp() {
                                 </p>
                                 <div className="mt-1 flex flex-wrap gap-1">
                                   {slotCases.map((item) => (
-                                    <span key={item.id} className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${funderClass(item.funder)}`}>
-                                      {item.initials} · {funderLabel(item.funder)} · {statusLabel(effectiveCaseStatus(item))}
+                                    <span key={item.id} className="flex flex-wrap gap-1">
+                                      <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${statusClass(effectiveCaseStatus(item))}`}>
+                                        {item.initials} · {statusLabel(effectiveCaseStatus(item))}
+                                      </span>
+                                      <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${funderClass(item.funder)}`}>
+                                        {funderLabel(item.funder)}
+                                      </span>
                                     </span>
                                   ))}
                                 </div>
@@ -408,18 +431,22 @@ export function LiteApp() {
                     }}
                   >
                     <p className="md:col-span-3 text-sm font-semibold">Crear reserva provisional (datos demo)</p>
-                    <input name="demoCode" defaultValue="HC-LITE-DEMO-200" className="rounded border px-2 py-1.5 text-sm" />
-                    <input name="initials" defaultValue="U.V." className="rounded border px-2 py-1.5 text-sm" />
-                    <input name="procedure" defaultValue="Procedimiento demo" className="rounded border px-2 py-1.5 text-sm" />
-                    <input name="durationMinutes" type="number" defaultValue={60} className="rounded border px-2 py-1.5 text-sm" />
-                    <select name="funder" className="rounded border px-2 py-1.5 text-sm" defaultValue="mutua">
-                      {LITE_FUNDERS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-                    </select>
-                    <select name="surgeonInitials" className="rounded border px-2 py-1.5 text-sm" defaultValue="C.N.">
-                      <option value="C.N.">C.N.</option>
-                      <option value="C.S.">C.S.</option>
-                      <option value="E.D.">E.D.</option>
-                    </select>
+                    <label className="text-xs text-slate-600">Código demo<input name="demoCode" defaultValue="HC-LITE-DEMO-200" className="mt-1 w-full rounded border px-2 py-1.5 text-sm" /></label>
+                    <label className="text-xs text-slate-600">Iniciales<input name="initials" defaultValue="U.V." className="mt-1 w-full rounded border px-2 py-1.5 text-sm" /></label>
+                    <label className="text-xs text-slate-600">Procedimiento<input name="procedure" defaultValue="Procedimiento demo" className="mt-1 w-full rounded border px-2 py-1.5 text-sm" /></label>
+                    <label className="text-xs text-slate-600">Duración (min)<input name="durationMinutes" type="number" defaultValue={60} className="mt-1 w-full rounded border px-2 py-1.5 text-sm" /></label>
+                    <label className="text-xs text-slate-600">Financiador
+                      <select name="funder" className="mt-1 w-full rounded border px-2 py-1.5 text-sm" defaultValue="mutua">
+                        {LITE_FUNDERS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+                      </select>
+                    </label>
+                    <label className="text-xs text-slate-600">Cirujano
+                      <select name="surgeonInitials" className="mt-1 w-full rounded border px-2 py-1.5 text-sm" defaultValue="C.N.">
+                        <option value="C.N.">C.N.</option>
+                        <option value="C.S.">C.S.</option>
+                        <option value="E.D.">E.D.</option>
+                      </select>
+                    </label>
                     <button type="submit" className="btn-ribera-primary md:col-span-3">Reservar provisionalmente</button>
                   </form>
                 )}
@@ -488,9 +515,9 @@ export function LiteApp() {
 
         {tab === "ekon" && (
           <section className="space-y-4">
-            <InlineNotice variant="info">
+            <LiteInfo>
               El puente genera un documento estructurado para la IA de EKON. El censado solo se marca cuando hay confirmación comprobable EKON-DEMO-….
-            </InlineNotice>
+            </LiteInfo>
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
@@ -599,7 +626,7 @@ export function LiteApp() {
                 3. EKON resultado_incierto
               </button>
             </div>
-            {state.lastScenarioNotice && <InlineNotice variant="info">{state.lastScenarioNotice}</InlineNotice>}
+            {state.lastScenarioNotice && <InlineNotice variant="success">{state.lastScenarioNotice}</InlineNotice>}
           </section>
         )}
       </main>
@@ -705,6 +732,7 @@ function CircuitPanel({
   const apply = (result: { state: LiteState; error?: string }, ok: string) => {
     if (result.error) {
       onError(result.error);
+      onNotice("");
       return;
     }
     onChange(result.state);
@@ -714,7 +742,7 @@ function CircuitPanel({
 
   return (
     <section className="space-y-4">
-      <InlineNotice variant="info">{shadowModeNotice()}</InlineNotice>
+      <LiteInfo>{shadowModeNotice()}</LiteInfo>
       <div className="rounded-xl border bg-white p-4">
         <h2 className="font-semibold">Caducidad de reserva provisional</h2>
         <p className="text-sm text-slate-600">Plazo actual: {state.provisionalTtlHours} h · aviso {state.expiryWarningHours} h antes. Si no llega la tabla, se avisa y solo después se libera. Una reserva provisional nunca es un paciente confirmado.</p>
@@ -778,7 +806,10 @@ function CircuitPanel({
               <p><strong>Fila {proposal.rowIndex}</strong> · {proposal.demoCode || "sin código"} · {proposal.initials || "sin iniciales"} · {proposal.recommendation}</p>
               {proposal.issues.length > 0 && <p className="text-xs text-amber-800">{proposal.issues.join(" · ")}</p>}
               <div className="mt-2 flex gap-2">
-                <button type="button" className="rounded border px-2 py-1 text-xs" disabled={proposal.validated || proposal.rejected} onClick={() => apply(validateShadowProposal(state, actor, proposal.id), "Alta validada por una persona.")}>Validar alta</button>
+                <button type="button" className="rounded border px-2 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-40" disabled={proposal.validated || proposal.rejected || proposal.recommendation !== "alta"} onClick={() => apply(validateShadowProposal(state, actor, proposal.id), "Alta validada por una persona.")}>Validar alta</button>
+                {proposal.recommendation !== "alta" && !proposal.validated && !proposal.rejected && (
+                  <span className="text-xs text-amber-800">Requiere revisión humana: no es un alta limpia.</span>
+                )}
                 <button type="button" className="rounded border px-2 py-1 text-xs" disabled={proposal.validated || proposal.rejected} onClick={() => apply(rejectShadowProposal(state, actor, proposal.id, "Revisión humana"), "Propuesta rechazada.")}>Rechazar</button>
                 {proposal.validated && <span className="text-xs text-emerald-700">Validada</span>}
                 {proposal.rejected && <span className="text-xs text-slate-500">Rechazada</span>}
