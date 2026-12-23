@@ -44,6 +44,7 @@ test("lite modules never import prisma or production APIs", () => {
     "src/lib/lite/circuit.ts",
     "src/lib/lite/ekonBridge.ts",
     "src/components/lite/LiteApp.tsx",
+    "src/lib/lite/booking.ts",
     "src/app/lite/page.tsx",
     "src/lib/lite/access.ts",
   ];

@@ -4,6 +4,8 @@ Documento dirigido a **Gerencia** y a **Desarrollo Informático** del hospital.
 
 QxFlow Reservas Lite es una vista de demostración, aislada y deliberadamente sencilla, del circuito de reservas del bloque quirúrgico. Sirve para enseñar el flujo completo sin el ruido del resto de módulos y sin utilizar datos reales.
 
+La pantalla `/lite` se ha simplificado para que las administrativas **solo den cita**: un calendario semanal con código de colores y alta/edición rápida. Este documento conserva la referencia técnica de cierres, PRP, auditoría y puente EKON; esos paneles ya no aparecen en la interfaz.
+
 ## 1. Principios de seguridad de esta demostración
 
 - Todos los pacientes, teléfonos, códigos de historia e iniciales son **ficticios** y están etiquetados como demostración (`HC-LITE-DEMO-…`, teléfono `600 000 000`).

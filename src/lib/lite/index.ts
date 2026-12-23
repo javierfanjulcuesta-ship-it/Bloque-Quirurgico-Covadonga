@@ -20,3 +20,4 @@ export * from "./access";
 export * from "./efficiency";
 export * from "./postClose";
 export * from "./prp";
+export * from "./booking";

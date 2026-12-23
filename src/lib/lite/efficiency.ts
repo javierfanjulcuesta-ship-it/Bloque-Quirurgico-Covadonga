@@ -18,10 +18,10 @@ export const NEARLY_EMPTY_RATIO = 0.25;
 const OR_IDS: LiteResourceId[] = ["Q1", "Q2", "Q3"];
 
 const LEVEL_LABEL: Record<LiteEfficiencyLevel, { label: string; shortLabel: string }> = {
-  recomendado: { label: "Recomendado (Prioritario)", shortLabel: "Recomendado" },
-  disponible: { label: "Disponible", shortLabel: "Disponible" },
-  evitar: { label: "Evitar (Revisar con Gestor)", shortLabel: "Evitar" },
-  bloqueado: { label: "Bloqueado (No ofertar)", shortLabel: "Bloqueado" },
+  recomendado: { label: "Verde · Recomendado", shortLabel: "Recomendado" },
+  disponible: { label: "Neutro · Disponible", shortLabel: "Disponible" },
+  evitar: { label: "Ámbar · Evitar", shortLabel: "Evitar" },
+  bloqueado: { label: "Gris · Cerrado", shortLabel: "Cerrado" },
 };
 
 function isFridayAfternoon(date: string, shift: LiteShift): boolean {

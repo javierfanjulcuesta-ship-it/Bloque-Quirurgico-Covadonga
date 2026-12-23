@@ -220,9 +220,9 @@ export default function HomePage() {
             href="/lite"
             className="mb-4 block rounded-lg border border-[var(--ribera-navy)] bg-slate-50 px-4 py-3 text-center text-sm font-semibold text-[var(--ribera-navy)] hover:bg-slate-100"
           >
-            Abrir QxFlow Reservas Lite
+            Abrir QxFlow · Citación Quirúrgica
             <span className="mt-1 block text-xs font-normal text-slate-600">
-              Vista directa para Desarrollo Informático y Gerencia · datos ficticios
+              Dar cita en el calendario · datos ficticios
             </span>
           </Link>
         )}
