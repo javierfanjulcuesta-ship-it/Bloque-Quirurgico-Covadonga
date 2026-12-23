@@ -19,6 +19,7 @@ import { roleLabel } from "@/lib/types";
 import type { User } from "@/lib/types";
 import { isValidEmail } from "@/lib/validation";
 import { modoDemo } from "@/lib/config";
+import { isLiteDemoEnabled } from "@/lib/lite/access";
 import { InlineNotice } from "@/components/ui/InlineNotice";
 
 function workspaceForRole(role: User["role"]): string {
@@ -214,7 +215,7 @@ export default function HomePage() {
           </p>
         </div>
         <div className="my-5 h-px w-full bg-slate-100" />
-        {modoDemo && (
+        {isLiteDemoEnabled() && (
           <Link
             href="/lite"
             className="mb-4 block rounded-lg border border-[var(--ribera-navy)] bg-slate-50 px-4 py-3 text-center text-sm font-semibold text-[var(--ribera-navy)] hover:bg-slate-100"

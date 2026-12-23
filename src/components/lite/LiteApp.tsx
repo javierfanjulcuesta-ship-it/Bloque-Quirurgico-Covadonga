@@ -2,7 +2,7 @@
 
 import { useMemo, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
-import { modoDemo } from "@/lib/config";
+import { isLiteDemoEnabled } from "@/lib/lite/access";
 import {
   LITE_ACTORS,
   LITE_CAPACITY_REASONS,
@@ -124,7 +124,7 @@ function subscribeNoop() {
   return () => undefined;
 }
 
-export function LiteApp() {
+export function LiteApp({ liteEnabled = isLiteDemoEnabled() }: { liteEnabled?: boolean }) {
   const isClient = useSyncExternalStore(subscribeNoop, () => true, () => false);
   const [state, setState] = useState<LiteState | null>(null);
   const [actor, setActor] = useState<LiteActor>(LITE_ACTORS[0]!);
@@ -156,7 +156,7 @@ export function LiteApp() {
     ? TABS.filter((item) => item.id === "calendario")
     : TABS;
 
-  if (!modoDemo) {
+  if (!liteEnabled) {
     return (
       <main className="mx-auto max-w-3xl p-6">
         <InlineNotice variant="warning">

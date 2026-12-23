@@ -16,3 +16,4 @@ export * from "./operationalClose";
 export * from "./concurrency";
 export * from "./scenarios";
 export * from "./projection";
+export * from "./access";

@@ -45,6 +45,7 @@ test("lite modules never import prisma or production APIs", () => {
     "src/lib/lite/ekonBridge.ts",
     "src/components/lite/LiteApp.tsx",
     "src/app/lite/page.tsx",
+    "src/lib/lite/access.ts",
   ];
   for (const file of files) {
     const source = readFileSync(file, "utf8");

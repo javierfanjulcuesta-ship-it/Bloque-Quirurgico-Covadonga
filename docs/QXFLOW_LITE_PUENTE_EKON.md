@@ -13,7 +13,7 @@ QxFlow Reservas Lite es una vista de demostración, aislada y deliberadamente se
 
 ## 2. Cómo abrir la vista Lite
 
-1. Arranque la aplicación en modo demostración (`npm run dev` en desarrollo, o el despliegue `isolated-demo`).
+1. Abra `/lite` en desarrollo local, en tests, en una **Preview de Vercel**, o con `NEXT_PUBLIC_QXFLOW_LITE_DEMO=1`. En producción real de Vercel `/lite` permanece bloqueado salvo ese flag explícito.
 2. En la pantalla de acceso pulse **Abrir QxFlow Reservas Lite**, o entre directamente en `/lite`.
 3. Elija el perfil demo: Administrativo / Gestión de citas (activo por defecto en Fase 1), Gestor o Gestor Anestesista. El perfil **Cirujano (fase futura · consulta)** queda preparado, pero no es el perfil de trabajo de esta fase.
 4. Use **Restablecer Lite** para volver al juego de datos ficticios inicial.
